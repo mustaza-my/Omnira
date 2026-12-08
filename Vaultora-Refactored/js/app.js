@@ -861,195 +861,6 @@
     reader.readAsDataURL(file);
   }
 
-  const KNOWN_BRAND_DOMAINS = {
-    bsn: 'bsn.com.my', mybsn: 'bsn.com.my', maybank: 'maybank2u.com.my', maybank2u: 'maybank2u.com.my',
-    cimb: 'cimbclicks.com.my', rhb: 'rhbgroup.com', pbe: 'pbebank.com', 'public bank': 'pbebank.com',
-    hongleong: 'hlb.com.my', hlb: 'hlb.com.my', ambank: 'ambank.com.my', 'bank islam': 'bankislam.com',
-    bankrakyat: 'bankrakyat.com.my', tng: 'touchngo.com.my', 'touch n go': 'touchngo.com.my',
-    mydigitalid: 'digital-id.my', myjpj: 'jpj.gov.my', mytax: 'hasil.gov.my', lhdn: 'hasil.gov.my',
-    kwsp: 'kwsp.gov.my', epf: 'kwsp.gov.my', grab: 'grab.com', shopee: 'shopee.com.my',
-    lazada: 'lazada.com.my', google: 'google.com', github: 'github.com', netflix: 'netflix.com',
-    spotify: 'spotify.com', instagram: 'instagram.com', facebook: 'facebook.com', whatsapp: 'whatsapp.com',
-    toyota: 'toyota.com.my', bezza: 'perodua.com.my', perodua: 'perodua.com.my', myvi: 'perodua.com.my',
-    saga: 'proton.com', proton: 'proton.com', honda: 'honda.com.my', yamaha: 'yamaha-motor.com.my',
-    gxbank: 'gxbank.my', 'aeon bank': 'aeonbank.com.my', asnb: 'asnb.com.my',
-    'tabung haji': 'tabunghaji.gov.my', thijari: 'tabunghaji.gov.my',
-    tnb: 'tnb.com.my', mytnb: 'tnb.com.my', setel: 'setel.com',
-    unifi: 'unifi.com.my', time: 'time.com.my', maxis: 'maxis.com.my',
-    celcomdigi: 'celcomdigi.com', '99 speedmart': '99speedmart.com.my',
-    lotus: 'lotuss.com.my', mrdiy: 'mrdiy.com', 'public gold': 'publicgold.com.my'
-  };
-
-  function resolveDomainForQuery(query, urlHint = '') {
-    if (urlHint) {
-      try {
-        const u = new URL(urlHint.startsWith('http') ? urlHint : 'https://' + urlHint);
-        if (u.hostname && u.hostname.includes('.')) return [u.hostname];
-      } catch {}
-    }
-    const clean = (query || '').trim().toLowerCase();
-    if (!clean) return [];
-    if (KNOWN_BRAND_DOMAINS[clean]) return [KNOWN_BRAND_DOMAINS[clean]];
-    for (const [k, d] of Object.entries(KNOWN_BRAND_DOMAINS)) {
-      if (clean.includes(k)) return [d];
-    }
-    const slug = clean.replace(/[^a-z0-9]/g, '');
-    if (!slug) return [];
-    return [`${slug}.com.my`, `${slug}.com`];
-  }
-
-  async function findLogoOnInternet(query, urlHint = '') {
-    const domains = resolveDomainForQuery(query, urlHint);
-    if (domains.length === 0) throw new Error('Enter a name or website first');
-
-    const tryLoadUrl = (url) => new Promise((resolve, reject) => {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      const timer = setTimeout(() => reject(new Error('Timeout')), 4500);
-      img.onload = () => {
-        clearTimeout(timer);
-        if (img.naturalWidth < 24 && img.naturalHeight < 24) return reject(new Error('No valid logo'));
-        try {
-          const c = document.createElement('canvas');
-          c.width = 128; c.height = 128;
-          const ctx = c.getContext('2d');
-          ctx.drawImage(img, 0, 0, 128, 128);
-          resolve(c.toDataURL('image/png'));
-        } catch {
-          resolve(url);
-        }
-      };
-      img.onerror = () => { clearTimeout(timer); reject(new Error('Load failed')); };
-      img.src = url;
-    });
-
-    for (const dom of domains) {
-      const candidates = [
-        `https://logo.clearbit.com/${dom}?size=128`,
-        `https://www.google.com/s2/favicons?domain=${encodeURIComponent(dom)}&sz=128`
-      ];
-      for (const url of candidates) {
-        try {
-          const res = await tryLoadUrl(url);
-          if (res) return res;
-        } catch {}
-      }
-    }
-    throw new Error('Logo not found on internet');
-  }
-
-  function safeCommonsImageUrl(value) {
-    try {
-      const url = new URL(value);
-      return url.protocol === 'https:' && ['upload.wikimedia.org', 'thumb.wikimedia.org'].includes(url.hostname)
-        ? url.href
-        : '';
-    } catch {
-      return '';
-    }
-  }
-
-  function safeCommonsPageUrl(value) {
-    try {
-      const url = new URL(value);
-      return url.protocol === 'https:' && url.hostname === 'commons.wikimedia.org'
-        ? url.href
-        : '';
-    } catch {
-      return '';
-    }
-  }
-
-  function plainTextFromHtml(value) {
-    const doc = new DOMParser().parseFromString(String(value || ''), 'text/html');
-    return (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
-  }
-
-  async function searchCommonsVehicleLogos(query) {
-    const cleanQuery = query.replace(/["<>]/g, '').trim().slice(0, 100);
-    if (!cleanQuery) throw new Error('Enter a vehicle brand first.');
-
-    const params = new URLSearchParams({
-      action: 'query',
-      generator: 'search',
-      gsrsearch: `intitle:"${cleanQuery} logo"`,
-      gsrnamespace: '6',
-      gsrlimit: '10',
-      prop: 'imageinfo',
-      iiprop: 'url|extmetadata',
-      iiurlwidth: '256',
-      format: 'json',
-      origin: '*'
-    });
-    const response = await fetch(`https://commons.wikimedia.org/w/api.php?${params}`);
-    if (!response.ok) throw new Error('Wikimedia Commons search failed.');
-
-    const payload = await response.json();
-    if (payload.error) throw new Error('Wikimedia Commons search failed.');
-
-    const brandToken = cleanQuery.toLowerCase().split(/\s+/)[0].replace(/[^a-z0-9]/g, '');
-    const pages = Object.values(payload.query?.pages || {});
-    pages.sort((a, b) => {
-      const titleA = String(a.title || '').replace(/^File:/, '').toLowerCase().replace(/[^a-z0-9]/g, '');
-      const titleB = String(b.title || '').replace(/^File:/, '').toLowerCase().replace(/[^a-z0-9]/g, '');
-      const scoreA = titleA.startsWith(`${brandToken}logo`) ? 0 : 1;
-      const scoreB = titleB.startsWith(`${brandToken}logo`) ? 0 : 1;
-      return scoreA - scoreB || a.index - b.index;
-    });
-
-    return pages
-      .map(page => {
-        const info = page.imageinfo?.[0];
-        const metadata = info?.extmetadata || {};
-        const thumbnailUrl = safeCommonsImageUrl(info?.thumburl || info?.url || '');
-        const sourceUrl = safeCommonsPageUrl(info?.descriptionurl || '');
-        if (!thumbnailUrl || !sourceUrl) return null;
-        return {
-          title: plainTextFromHtml(page.title.replace(/^File:/, '')),
-          thumbnailUrl,
-          sourceUrl,
-          license: plainTextFromHtml(metadata.LicenseShortName?.value || metadata.UsageTerms?.value || 'License details unavailable'),
-          author: plainTextFromHtml(metadata.Artist?.value || '')
-        };
-      })
-      .filter(Boolean);
-  }
-
-  function loadCommonsLogoAsDataUrl(url) {
-    const safeUrl = safeCommonsImageUrl(url);
-    if (!safeUrl) return Promise.reject(new Error('Invalid Wikimedia image URL.'));
-
-    return new Promise((resolve, reject) => {
-      const image = new Image();
-      const timeout = setTimeout(() => reject(new Error('Wikimedia image request timed out.')), 10000);
-      image.crossOrigin = 'anonymous';
-      image.onload = () => {
-        clearTimeout(timeout);
-        if (!image.naturalWidth || !image.naturalHeight) return reject(new Error('Invalid image.'));
-        try {
-          const size = 128;
-          const scale = Math.min(size / image.naturalWidth, size / image.naturalHeight);
-          const width = Math.round(image.naturalWidth * scale);
-          const height = Math.round(image.naturalHeight * scale);
-          const canvas = document.createElement('canvas');
-          canvas.width = size;
-          canvas.height = size;
-          const context = canvas.getContext('2d');
-          if (!context) return reject(new Error('Unable to prepare image.'));
-          context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
-          resolve(canvas.toDataURL('image/png'));
-        } catch {
-          reject(new Error('Unable to save this image locally.'));
-        }
-      };
-      image.onerror = () => {
-        clearTimeout(timeout);
-        reject(new Error('Unable to load Wikimedia image.'));
-      };
-      image.src = safeUrl;
-    });
-  }
-
   function renderPlaceholderArt(kind, label = '') {
     if (kind === 'ladang') {
       return `<svg viewBox="0 0 400 160" class="w-full h-full object-cover" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
@@ -2362,6 +2173,22 @@
     const widgets = AppState.vault.settings.dashboardWidgets || {};
     const usedCats = new Set(activeEntries.map(e => e.categoryId).filter(Boolean));
     const allTags = [...new Set(activeEntries.flatMap(e => e.tags || []))];
+    const emailCount = getProfileEmails(profile.id).length;
+    const viewOptions = [
+      ['all', `All Entries (${activeEntries.length})`],
+      ['categories', `Categories (${AppState.vault.categories.length})`],
+      ['emails', `Emails (${emailCount})`],
+      ['favorites', `Favorites (${favCount})`],
+      ['recent_added', 'Recently Added'],
+      ['recent_viewed', 'Recently Viewed'],
+      ['health', 'Password Health'],
+      ['trash', `Trash (${trashEntries.length})`]
+    ];
+    const canSortEntries = ['all', 'favorites', 'recent_added', 'recent_viewed'].includes(AppState.activeNav);
+    const canChangeLayout = canSortEntries;
+    const searchPlaceholder = AppState.activeNav === 'categories' && !AppState.selectedCategoryId
+      ? 'Search categories...'
+      : 'Search names, usernames, URLs, tags, fields...';
 
     let displayEntries = activeEntries;
     if (AppState.activeNav === 'favorites') displayEntries = activeEntries.filter(e => e.favorite);
@@ -2389,50 +2216,51 @@
         </div>
       </header>
 
-      <main class="flex-1 p-3 sm:p-5 space-y-4">
-        <div class="flex flex-col sm:flex-row gap-2">
+      <main class="flex-1 p-4 sm:p-6 space-y-4 max-w-6xl w-full mx-auto">
+        <div class="flex flex-col gap-2.5 lg:flex-row lg:items-end">
           <div class="relative flex-1">
             <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400">${iconSvg('search', 'w-4 h-4')}</span>
-            <input id="vault-search" type="search" value="${esc(AppState.searchQuery)}" placeholder="Search names, usernames, URLs, tags, fields..."
+            <input id="vault-search" type="search" value="${esc(AppState.searchQuery)}" placeholder="${esc(searchPlaceholder)}"
               class="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
           </div>
-          <div class="flex items-center gap-2">
-            <select id="vault-sort" class="px-3 py-2.5 rounded-xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700 text-xs font-medium">
-              <option value="name_asc" ${AppState.sortBy === 'name_asc' ? 'selected' : ''}>Name A–Z</option>
-              <option value="name_desc" ${AppState.sortBy === 'name_desc' ? 'selected' : ''}>Name Z–A</option>
-              <option value="recent_created" ${AppState.sortBy === 'recent_created' ? 'selected' : ''}>Recently Created</option>
-              <option value="oldest_created" ${AppState.sortBy === 'oldest_created' ? 'selected' : ''}>Oldest Created</option>
-              <option value="recent_modified" ${AppState.sortBy === 'recent_modified' ? 'selected' : ''}>Recently Modified</option>
-              <option value="category" ${AppState.sortBy === 'category' ? 'selected' : ''}>Category</option>
-              <option value="manual" ${AppState.sortBy === 'manual' ? 'selected' : ''}>Manual Order</option>
-            </select>
-            <div class="flex rounded-xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700 p-0.5 text-xs">
-              <button data-vmode="list" class="px-2.5 py-1.5 rounded-lg ${AppState.viewMode === 'list' ? 'bg-blue-600 text-white' : ''}">List</button>
-              <button data-vmode="grid" class="px-2.5 py-1.5 rounded-lg ${AppState.viewMode === 'grid' ? 'bg-blue-600 text-white' : ''}">Grid</button>
-              <button data-vmode="detailed" class="px-2.5 py-1.5 rounded-lg ${AppState.viewMode === 'detailed' ? 'bg-blue-600 text-white' : ''}">Detail</button>
-            </div>
+          <div class="grid grid-cols-2 gap-2 sm:flex sm:items-end">
+            <label class="block min-w-0">
+              <span class="block text-[10px] font-semibold uppercase tracking-wide text-slate-400 mb-1">Browse</span>
+              <select id="vault-view" class="w-full sm:w-40 px-3 py-2.5 rounded-xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700 text-xs font-medium">
+                ${viewOptions.map(([id, label]) => `<option value="${id}" ${AppState.activeNav === id ? 'selected' : ''}>${esc(label)}</option>`).join('')}
+              </select>
+            </label>
+            ${canSortEntries ? `
+              <label class="block min-w-0">
+                <span class="block text-[10px] font-semibold uppercase tracking-wide text-slate-400 mb-1">Sort by</span>
+                <select id="vault-sort" class="w-full sm:w-40 px-3 py-2.5 rounded-xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700 text-xs font-medium">
+                  <option value="name_asc" ${AppState.sortBy === 'name_asc' ? 'selected' : ''}>Name A–Z</option>
+                  <option value="name_desc" ${AppState.sortBy === 'name_desc' ? 'selected' : ''}>Name Z–A</option>
+                  <option value="recent_created" ${AppState.sortBy === 'recent_created' ? 'selected' : ''}>Recently Created</option>
+                  <option value="oldest_created" ${AppState.sortBy === 'oldest_created' ? 'selected' : ''}>Oldest Created</option>
+                  <option value="recent_modified" ${AppState.sortBy === 'recent_modified' ? 'selected' : ''}>Recently Modified</option>
+                  <option value="category" ${AppState.sortBy === 'category' ? 'selected' : ''}>Category</option>
+                  <option value="manual" ${AppState.sortBy === 'manual' ? 'selected' : ''}>Manual Order</option>
+                </select>
+              </label>
+            ` : ''}
           </div>
-        </div>
-
-        <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
-          ${[
-            ['all', 'All Entries'],
-            ['categories', 'Categories'],
-            ['emails', `Emails (${getProfileEmails(profile.id).length})`],
-            ['favorites', `Favorites (${favCount})`],
-            ['recent_added', 'Recently Added'],
-            ['recent_viewed', 'Recently Viewed'],
-            ['health', 'Password Health'],
-            ['trash', `Trash (${trashEntries.length})`]
-          ].map(([id, label]) => `
-            <button data-nav="${id}" class="px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition ${AppState.activeNav === id ? 'bg-blue-600 text-white shadow-sm' : 'bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300'}">${label}</button>
-          `).join('')}
+          ${canChangeLayout ? `
+            <div class="flex items-center justify-between sm:justify-end gap-2">
+              <span class="text-[10px] font-semibold uppercase tracking-wide text-slate-400 sm:sr-only">Layout</span>
+              <div class="inline-flex rounded-xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700 p-0.5 text-xs" role="group" aria-label="Entry layout">
+                <button type="button" data-vmode="list" aria-pressed="${AppState.viewMode === 'list'}" class="px-3 py-1.5 rounded-lg ${AppState.viewMode === 'list' ? 'bg-blue-600 text-white' : 'text-slate-500 dark:text-slate-300'}">List</button>
+                <button type="button" data-vmode="grid" aria-pressed="${AppState.viewMode === 'grid'}" class="px-3 py-1.5 rounded-lg ${AppState.viewMode === 'grid' ? 'bg-blue-600 text-white' : 'text-slate-500 dark:text-slate-300'}">Grid</button>
+                <button type="button" data-vmode="detailed" aria-pressed="${AppState.viewMode === 'detailed'}" class="px-3 py-1.5 rounded-lg ${AppState.viewMode === 'detailed' ? 'bg-blue-600 text-white' : 'text-slate-500 dark:text-slate-300'}">Detail</button>
+              </div>
+            </div>
+          ` : ''}
         </div>
 
         ${AppState.activeNav === 'all' && !AppState.searchQuery ? renderDashboardWidgets(activeEntries, usedCats.size, favCount, widgets) : ''}
         ${AppState.activeNav === 'all' && !AppState.searchQuery ? renderExpiryAlertsBanner(activeEntries) : ''}
 
-        ${allTags.length > 0 && AppState.activeNav !== 'trash' && AppState.activeNav !== 'health' ? `
+        ${allTags.length > 0 && !['categories', 'emails', 'trash', 'health'].includes(AppState.activeNav) ? `
           <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             <span class="text-[11px] font-semibold text-slate-400 uppercase mr-1">Tags:</span>
             <button data-tag="" class="px-2.5 py-1 rounded-full text-[11px] font-medium ${!AppState.selectedTag ? 'bg-blue-500/20 text-blue-400' : 'bg-slate-200 dark:bg-slate-800'}">All</button>
@@ -2447,9 +2275,11 @@
           renderEntriesCollection(filtered)}
       </main>
 
-      <button id="btn-fab-add" title="Add New Entry" class="fixed bottom-6 right-5 sm:right-8 z-40 w-14 h-14 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white shadow-xl shadow-blue-600/35 flex items-center justify-center transition transform active:scale-95">
-        ${iconSvg('plus', 'w-7 h-7')}
-      </button>
+      ${AppState.activeNav !== 'categories' ? `
+        <button id="btn-fab-add" title="Add New Entry" class="fixed bottom-6 right-5 sm:right-8 z-40 w-14 h-14 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white shadow-xl shadow-blue-600/35 flex items-center justify-center transition transform active:scale-95">
+          ${iconSvg('plus', 'w-7 h-7')}
+        </button>
+      ` : ''}
     `;
 
     document.getElementById('btn-vault-back').onclick = () => { AppState.screen = 'home'; AppState.activeProfileId = null; render(); };
@@ -2457,7 +2287,8 @@
     document.getElementById('btn-vault-lock').onclick = () => lockVault('Vault locked.');
     document.getElementById('btn-vault-settings').onclick = () => { AppState.screen = 'settings'; render(); };
     document.getElementById('btn-vault-pwgen').onclick = () => openPasswordGeneratorModal();
-    document.getElementById('btn-fab-add').onclick = () => openAddEntryMenu();
+    const addEntryButton = document.getElementById('btn-fab-add');
+    if (addEntryButton) addEntryButton.onclick = () => openAddEntryMenu();
 
     const searchEl = document.getElementById('vault-search');
     searchEl.oninput = (e) => {
@@ -2468,19 +2299,20 @@
       if (ns) { ns.focus(); ns.setSelectionRange(pos, pos); }
     };
 
-    document.getElementById('vault-sort').onchange = (e) => { AppState.sortBy = e.target.value; render(); };
+    const viewSelect = document.getElementById('vault-view');
+    viewSelect.onchange = (e) => {
+      AppState.activeNav = e.target.value;
+      AppState.selectedCategoryId = null;
+      AppState.selectedTag = null;
+      render();
+    };
+    const sortSelect = document.getElementById('vault-sort');
+    if (sortSelect) sortSelect.onchange = (e) => { AppState.sortBy = e.target.value; render(); };
     document.querySelectorAll('[data-vmode]').forEach(btn => {
       btn.onclick = async () => {
         AppState.viewMode = btn.getAttribute('data-vmode');
         AppState.vault.settings.viewMode = AppState.viewMode;
         await saveVault();
-        render();
-      };
-    });
-    document.querySelectorAll('[data-nav]').forEach(btn => {
-      btn.onclick = () => {
-        AppState.activeNav = btn.getAttribute('data-nav');
-        AppState.selectedCategoryId = null;
         render();
       };
     });
@@ -2490,6 +2322,24 @@
         AppState.selectedTag = t || null;
         render();
       };
+    });
+    const categoryBackButton = document.getElementById('btn-cat-back');
+    if (categoryBackButton) categoryBackButton.onclick = () => { AppState.selectedCategoryId = null; render(); };
+    const addCategoryButton = document.getElementById('btn-add-category');
+    if (addCategoryButton) addCategoryButton.onclick = () => openCategoryModal(null);
+    document.querySelectorAll('[data-select-cat]').forEach(el => {
+      el.onclick = (event) => {
+        if (event.target.closest('[data-edit-cat]') || event.target.closest('[data-del-cat]')) return;
+        AppState.selectedCategoryId = el.getAttribute('data-select-cat');
+        AppState.searchQuery = '';
+        render();
+      };
+    });
+    document.querySelectorAll('[data-edit-cat]').forEach(el => {
+      el.onclick = () => openCategoryModal(el.getAttribute('data-edit-cat'));
+    });
+    document.querySelectorAll('[data-del-cat]').forEach(el => {
+      el.onclick = () => openDeleteCategoryModal(el.getAttribute('data-del-cat'));
     });
 
     bindEntryInteractions();
@@ -3098,69 +2948,75 @@
   function renderCategoriesView(activeEntries) {
     if (AppState.selectedCategoryId) {
       const cat = AppState.vault.categories.find(c => c.id === AppState.selectedCategoryId);
-      const list = filterAndSortEntries(activeEntries);
-      return `
-        <div class="space-y-3">
-          <div class="flex items-center justify-between">
-            <button id="btn-cat-back" class="text-sm font-semibold text-blue-500 flex items-center gap-1">${iconSvg('back', 'w-4 h-4')} All Categories / ${esc(cat?.name || '')}</button>
+      if (!cat) AppState.selectedCategoryId = null;
+      else {
+        const list = filterAndSortEntries(activeEntries.filter(e => e.categoryId === cat.id));
+        return `
+          <div class="space-y-4">
+            <div class="flex items-center justify-between gap-3">
+              <button id="btn-cat-back" class="inline-flex items-center gap-1.5 text-sm font-semibold text-blue-500 hover:text-blue-400">${iconSvg('back', 'w-4 h-4')} All Categories</button>
+              <span class="text-xs text-slate-400">${list.length} ${list.length === 1 ? 'entry' : 'entries'}</span>
+            </div>
+            <div>
+              <h2 class="text-xl font-bold">${esc(cat.name)}</h2>
+              <p class="text-xs text-slate-500 mt-1">Entries saved in this category</p>
+            </div>
+            ${renderEntriesCollection(list)}
           </div>
-          ${renderEntriesCollection(list)}
-        </div>
-      `;
+        `;
+      }
     }
 
-    setTimeout(() => {
-      const b = document.getElementById('btn-cat-back');
-      if (b) b.onclick = () => { AppState.selectedCategoryId = null; render(); };
-      const addCat = document.getElementById('btn-add-category');
-      if (addCat) addCat.onclick = () => openCategoryModal(null);
-      document.querySelectorAll('[data-select-cat]').forEach(el => {
-        el.onclick = (e) => {
-          if (e.target.closest('[data-edit-cat]') || e.target.closest('[data-del-cat]')) return;
-          AppState.selectedCategoryId = el.getAttribute('data-select-cat');
-          render();
-        };
-      });
-      document.querySelectorAll('[data-edit-cat]').forEach(el => {
-        el.onclick = () => openCategoryModal(el.getAttribute('data-edit-cat'));
-      });
-      document.querySelectorAll('[data-del-cat]').forEach(el => {
-        el.onclick = () => openDeleteCategoryModal(el.getAttribute('data-del-cat'));
-      });
-    }, 0);
+    const searchTerm = AppState.searchQuery.trim().toLowerCase();
+    const categories = AppState.vault.categories.filter(category => {
+      if (!searchTerm) return true;
+      const parent = category.parentId ? AppState.vault.categories.find(item => item.id === category.parentId) : null;
+      return `${category.name} ${parent?.name || ''}`.toLowerCase().includes(searchTerm);
+    });
 
     return `
-      <div class="space-y-4">
-        <div class="flex items-center justify-between">
-          <h2 class="text-base font-bold">Categories (${AppState.vault.categories.length})</h2>
-          <button id="btn-add-category" class="px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold flex items-center gap-1">
+      <section class="space-y-4" aria-labelledby="vault-categories-heading">
+        <div class="flex items-center justify-between gap-3">
+          <div>
+            <h2 id="vault-categories-heading" class="text-lg font-bold">Categories</h2>
+            <p class="text-xs text-slate-500 mt-0.5">${categories.length} ${categories.length === 1 ? 'category' : 'categories'}${searchTerm ? ' found' : ''}</p>
+          </div>
+          <button id="btn-add-category" class="px-3.5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0">
             ${iconSvg('plus', 'w-4 h-4')} New Category
           </button>
         </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          ${AppState.vault.categories.map(c => {
+        ${categories.length === 0 ? `
+          <div class="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center">
+            <p class="text-sm font-semibold">No categories found</p>
+            <p class="text-xs text-slate-500 mt-1">Try another search or create a category.</p>
+          </div>
+        ` : `
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          ${categories.map(c => {
             const count = activeEntries.filter(e => e.categoryId === c.id).length;
             const parent = c.parentId ? AppState.vault.categories.find(p => p.id === c.parentId) : null;
             return `
-              <div data-select-cat="${esc(c.id)}" class="cursor-pointer bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-2xl p-4 hover:border-blue-500/50 transition flex items-center justify-between gap-3">
-                <div class="flex items-center gap-3 min-w-0">
-                  <div class="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" style="background:${esc(c.color)}22;color:${esc(c.color)}">
+              <div data-select-cat="${esc(c.id)}" class="cursor-pointer bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-2xl p-3.5 hover:border-blue-500/60 hover:shadow-md hover:shadow-blue-500/5 transition flex items-center justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0 flex-1">
+                  <div class="w-11 h-11 rounded-xl flex items-center justify-center shrink-0" style="background:${esc(c.color)}22;color:${esc(c.color)}">
                     ${iconSvg(c.icon || 'folder', 'w-5 h-5')}
                   </div>
                   <div class="min-w-0">
-                    <p class="font-semibold text-sm truncate">${parent ? esc(parent.name) + ' → ' : ''}${esc(c.name)}</p>
-                    <p class="text-xs text-slate-500">${count} ${count === 1 ? 'entry' : 'entries'}</p>
+                    <p class="font-semibold text-sm truncate">${esc(c.name)}</p>
+                    <p class="text-xs text-slate-500 mt-0.5 truncate">${parent ? `${esc(parent.name)} · ` : ''}${count} ${count === 1 ? 'entry' : 'entries'}</p>
                   </div>
                 </div>
-                <div class="flex items-center gap-1 shrink-0">
-                  <button data-edit-cat="${esc(c.id)}" class="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400">${iconSvg('edit', 'w-4 h-4')}</button>
-                  <button data-del-cat="${esc(c.id)}" class="p-1.5 rounded-lg hover:bg-rose-500/10 text-rose-500">${iconSvg('trash', 'w-4 h-4')}</button>
+                <div class="flex items-center gap-0.5 shrink-0">
+                  <span class="hidden sm:inline text-[11px] text-slate-400 mr-1">Open</span>
+                  <button type="button" data-edit-cat="${esc(c.id)}" aria-label="Edit ${esc(c.name)}" title="Edit category" class="p-2.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400">${iconSvg('edit', 'w-4 h-4')}</button>
+                  <button type="button" data-del-cat="${esc(c.id)}" aria-label="Delete ${esc(c.name)}" title="Delete category" class="p-2.5 rounded-lg hover:bg-rose-500/10 text-rose-500">${iconSvg('trash', 'w-4 h-4')}</button>
                 </div>
               </div>
             `;
           }).join('')}
-        </div>
-      </div>
+          </div>
+        `}
+      </section>
     `;
   }
 
@@ -4309,7 +4165,6 @@
         syncDraftFromDOM();
         openIconPickerModal(
           (newIcon) => { draftIcon = newIcon; renderEditor(); },
-          { query: draftName, categoryId: draftCat, urlHint: draftFields.find(f => f.type === 'URL' && f.value)?.value || '' },
           () => renderEditor()
         );
       };
@@ -4359,10 +4214,8 @@
     renderEditor();
   }
 
-  function openIconPickerModal(onSelect, ctx = {}, onCancel = null) {
+  function openIconPickerModal(onSelect, onCancel = null) {
     const emojis = ['🔐', '💳', '🏦', '🏛️', '📱', '📧', '🌐', '🪪', '💼', '🛒', '🎮', '📶', '🔑', '❤️', '⭐', '🛡️'];
-    const searchPlaceholder = ctx.categoryId === 'cat_vehicles' ? 'e.g. Toyota Vios, Honda City' : 'e.g. BSN, Maybank, Grab';
-    let pickerInternetFailed = false;
     openModal(`
       <div class="flex items-center justify-between mb-3">
         <h2 class="text-lg font-bold">Choose Entry Icon</h2>
@@ -4370,15 +4223,9 @@
       </div>
       <div class="space-y-4">
         <div class="p-3 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 space-y-2">
-          <p class="text-xs font-semibold text-slate-500">Logo Search or Device Gallery</p>
-          <div class="flex gap-2">
-            <input id="pick-logo-query" type="text" value="${esc(ctx.query || '')}" placeholder="${esc(searchPlaceholder)}"
-              class="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700 text-xs" />
-            <button type="button" id="pick-find-net" class="px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold transition">Find On Internet</button>
-          </div>
-          <p id="pick-net-msg" class="text-[11px] text-amber-500 hidden"></p>
+          <p class="text-xs font-semibold text-slate-500">Add a custom image</p>
           <label class="inline-block w-full text-center px-4 py-2.5 rounded-xl bg-emerald-600/15 text-emerald-500 hover:bg-emerald-600/25 text-xs font-semibold cursor-pointer">
-            Manual (Pick from Gallery &amp; Crop)
+            Choose from Device &amp; Crop
             <input id="pick-img-file" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" />
           </label>
         </div>
@@ -4414,47 +4261,12 @@
     document.querySelectorAll('[data-pick-svg]').forEach(b => { b.onclick = () => onSelect({ type: 'svg', value: b.dataset.pickSvg }); });
     document.querySelectorAll('[data-pick-emoji]').forEach(b => { b.onclick = () => onSelect({ type: 'emoji', value: b.dataset.pickEmoji }); });
 
-    const qInput = document.getElementById('pick-logo-query');
-    const netBtn = document.getElementById('pick-find-net');
-    const netMsg = document.getElementById('pick-net-msg');
-    qInput.oninput = () => {
-      if (pickerInternetFailed) {
-        pickerInternetFailed = false;
-        netBtn.disabled = false;
-        netBtn.className = 'px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold transition';
-        netBtn.textContent = 'Find On Internet';
-        netMsg.classList.add('hidden');
-      }
-    };
-    netBtn.onclick = async () => {
-      if (pickerInternetFailed) return;
-      const q = qInput.value.trim();
-      if (!q && !ctx.urlHint) {
-        const subject = ctx.categoryId === 'cat_vehicles' ? 'vehicle name' : 'bank or app name';
-        return showToast(`Enter a ${subject} first.`, 'warn');
-      }
-      netBtn.disabled = true;
-      netBtn.textContent = 'Searching...';
-      try {
-        const logoVal = await findLogoOnInternet(q, ctx.urlHint || '');
-        showToast('Logo found!', 'success');
-        onSelect({ type: 'image', value: logoVal });
-      } catch {
-        pickerInternetFailed = true;
-        netBtn.disabled = true;
-        netBtn.className = 'px-3 py-2 rounded-xl bg-slate-900 text-slate-500 border border-slate-800 opacity-50 cursor-not-allowed text-xs font-semibold';
-        netBtn.textContent = 'Find On Internet';
-        netMsg.textContent = 'Not found online — use Manual (Pick from Gallery & Crop).';
-        netMsg.classList.remove('hidden');
-      }
-    };
-
     document.getElementById('pick-img-file').onchange = (e) => {
       const f = e.target.files[0];
       if (!f) return;
       openImageCropperModal(f, 128, false, (croppedUrl) => {
         onSelect({ type: 'image', value: croppedUrl });
-      }, () => openIconPickerModal(onSelect, ctx, onCancel));
+      }, () => openIconPickerModal(onSelect, onCancel));
     };
   }
 
@@ -6022,136 +5834,6 @@
     }
   }
 
-  function openVehicleLogoSearchModal(vehicle) {
-    const makeField = (vehicle.fields || []).find(f => /brand|make|manufacturer/i.test(f.label || ''))?.value || '';
-    const quickFill = matchVehicleQuickFill(vehicle.name);
-    const defaultQuery = String(makeField || quickFill?.brand || vehicle.name || '').trim();
-    let searchResults = [];
-    let searchSequence = 0;
-
-    openModal(`
-      <div class="flex items-center justify-between mb-3">
-        <h2 class="text-lg font-bold">Find Vehicle Logo</h2>
-        <button type="button" id="veh-logo-close" class="text-xs text-slate-400 font-semibold">Close</button>
-      </div>
-      <p class="text-xs text-slate-400 mb-3">Search Wikimedia Commons by brand, then choose a logo. The selected image is saved inside your vault.</p>
-      <form id="veh-logo-search-form" class="flex gap-2 mb-2">
-        <input id="veh-logo-query" type="text" value="${esc(defaultQuery)}" maxlength="100" placeholder="e.g. Toyota"
-          class="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm" />
-        <button id="veh-logo-search" type="submit" class="px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold">Find On Internet</button>
-      </form>
-      <p class="text-[11px] text-slate-400 mb-3">Review the source and license shown for each result before using it.</p>
-      <p id="veh-logo-status" class="text-xs text-slate-400 mb-2">Enter a vehicle brand to search.</p>
-      <div id="veh-logo-results" class="space-y-2 max-h-[55vh] overflow-y-auto"></div>
-    `);
-
-    document.getElementById('veh-logo-close').onclick = closeModal;
-    const form = document.getElementById('veh-logo-search-form');
-    const input = document.getElementById('veh-logo-query');
-    const searchButton = document.getElementById('veh-logo-search');
-    const status = document.getElementById('veh-logo-status');
-    const resultsContainer = document.getElementById('veh-logo-results');
-
-    const renderResults = (results) => {
-      resultsContainer.innerHTML = results.map((result, index) => `
-        <article class="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-surface-900 p-2.5">
-          <div class="flex items-center gap-3">
-            <img src="${esc(result.thumbnailUrl)}" alt="${esc(result.title)}" class="w-16 h-16 shrink-0 rounded-lg bg-white object-contain border border-slate-200 dark:border-slate-700" />
-            <div class="min-w-0 flex-1">
-              <p class="text-xs font-semibold truncate" title="${esc(result.title)}">${esc(result.title)}</p>
-              <p class="text-[10px] text-slate-400 mt-1">License: ${esc(result.license)}</p>
-              ${result.author ? `<p class="text-[10px] text-slate-400 mt-0.5 truncate">Credit: ${esc(result.author)}</p>` : ''}
-              <a href="${esc(result.sourceUrl)}" target="_blank" rel="noopener noreferrer" class="inline-block text-[10px] text-blue-400 underline mt-1">View source and license</a>
-            </div>
-            <button type="button" data-vehicle-logo-select="${index}" class="shrink-0 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold">Use</button>
-          </div>
-        </article>
-      `).join('');
-
-      resultsContainer.querySelectorAll('[data-vehicle-logo-select]').forEach(button => {
-        button.onclick = async () => {
-          const result = results[Number(button.dataset.vehicleLogoSelect)];
-          if (!result) return;
-          button.disabled = true;
-          button.textContent = 'Saving...';
-
-          let imageData;
-          try {
-            imageData = await loadCommonsLogoAsDataUrl(result.thumbnailUrl);
-          } catch {
-            button.disabled = false;
-            button.textContent = 'Use';
-            showToast('Could not load this image. Try another result.', 'error');
-            return;
-          }
-
-          const previousIcon = vehicle.icon;
-          const previousUpdatedAt = vehicle.updatedAt;
-          vehicle.icon = {
-            type: 'image',
-            value: imageData,
-            attribution: {
-              title: result.title,
-              sourceUrl: result.sourceUrl,
-              license: result.license,
-              author: result.author
-            }
-          };
-          vehicle.updatedAt = nowISO();
-          try {
-            await saveVault();
-          } catch {
-            vehicle.icon = previousIcon;
-            vehicle.updatedAt = previousUpdatedAt;
-            button.disabled = false;
-            button.textContent = 'Use';
-            showToast('Could not save the vehicle logo. Please try again.', 'error');
-            return;
-          }
-
-          closeModal();
-          showToast('Vehicle logo saved.', 'success');
-          render();
-        };
-      });
-    };
-
-    form.onsubmit = async (event) => {
-      event.preventDefault();
-      const query = input.value.trim();
-      if (!query) {
-        status.textContent = 'Enter a vehicle brand first.';
-        return;
-      }
-
-      const requestId = ++searchSequence;
-      searchResults = [];
-      resultsContainer.innerHTML = '';
-      searchButton.disabled = true;
-      searchButton.textContent = 'Searching...';
-      status.textContent = 'Searching Wikimedia Commons...';
-      try {
-        searchResults = await searchCommonsVehicleLogos(query);
-        if (requestId !== searchSequence) return;
-        if (searchResults.length === 0) {
-          status.textContent = `No logo results found for "${query}". Try searching for the make only.`;
-          return;
-        }
-        status.textContent = `${searchResults.length} results for "${query}".`;
-        renderResults(searchResults);
-      } catch {
-        if (requestId === searchSequence) {
-          status.textContent = 'Search failed. Check your internet connection and try again.';
-        }
-      } finally {
-        if (requestId === searchSequence) {
-          searchButton.disabled = false;
-          searchButton.textContent = 'Find On Internet';
-        }
-      }
-    };
-  }
-
   function renderVehiclesGalleryScreen() {
     const app = document.getElementById('app');
     const profile = AppState.vault.profiles.find(p => p.id === AppState.activeProfileId);
@@ -6201,8 +5883,6 @@
           const plate = (selected.fields || []).find(f => f.label.toLowerCase().includes('plate'))?.value || '—';
           const rtExp = (selected.fields || []).find(f => f.label.toLowerCase().includes('road tax'))?.value || '—';
           const insExp = (selected.fields || []).find(f => f.label.toLowerCase().includes('insurance'))?.value || '—';
-          const attribution = selected.icon?.attribution;
-          const attributionUrl = safeCommonsPageUrl(attribution?.sourceUrl || '');
           return `
             <div class="rounded-3xl overflow-hidden bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 shadow-xl">
               <div class="h-40 overflow-hidden relative">
@@ -6210,15 +5890,8 @@
                 <span class="absolute bottom-2.5 right-2.5 px-2.5 py-0.5 rounded-full bg-blue-600 text-white text-[11px] font-semibold">Owned</span>
               </div>
               <div class="p-4 space-y-2.5">
-                <div class="flex items-center justify-between">
-                  <div class="flex items-center gap-2 min-w-0">
-                    ${renderEntryIcon(selected.icon, 'w-9 h-9', 'text-xs')}
-                    <h2 class="text-lg font-bold truncate">${esc(selected.name)}</h2>
-                  </div>
-                  <button id="veh-find-logo" class="shrink-0 px-2.5 py-1.5 rounded-lg bg-indigo-600/15 text-indigo-400 hover:bg-indigo-600/25 text-[11px] font-semibold">Find Logo</button>
-                </div>
+                <h2 class="text-lg font-bold truncate">${esc(selected.name)}</h2>
                 <button id="veh-open-detail" class="text-xs font-semibold text-indigo-400">View Full Details ›</button>
-                ${attributionUrl ? `<a href="${esc(attributionUrl)}" target="_blank" rel="noopener noreferrer" class="block text-[10px] text-slate-400 underline">Logo: Wikimedia Commons · ${esc(attribution.license || 'view license')}</a>` : ''}
                 <div class="space-y-1.5 text-xs">
                   <div class="flex justify-between"><span class="text-slate-400">Registration No</span><span class="font-semibold">${esc(plate)}</span></div>
                   <div class="flex justify-between"><span class="text-slate-400">Road Tax Expiry</span><span class="font-semibold">${esc(rtExp)}</span></div>
@@ -6248,10 +5921,6 @@
     });
     const od = document.getElementById('veh-open-detail');
     if (od && selected) od.onclick = () => { AppState.activeEntryId = selected.id; AppState.screen = 'entry_detail'; render(); };
-    const findLogoButton = document.getElementById('veh-find-logo');
-    if (findLogoButton && selected) {
-      findLogoButton.onclick = () => openVehicleLogoSearchModal(selected);
-    }
   }
 
   function renderExpensesScreen() {

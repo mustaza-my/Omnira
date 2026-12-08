@@ -24,10 +24,6 @@ Vaultora-Refactored/
 3. Internet access is currently required for the Tailwind CDN and Google Fonts import.
 4. For more reliable browser storage and Web Crypto behaviour, serve the folder from `localhost` or a secure HTTPS origin.
 
-## Vehicle logos
-
-From the Vehicles view, choose **Find Logo** to search Wikimedia Commons by vehicle make, preview results, and inspect each source and license before applying it. The selected thumbnail is stored with the encrypted vault entry along with its attribution details.
-
 ## Maintenance conventions
 
 - Put static images and other media in `assets/`.
