@@ -13,7 +13,12 @@ Vaultora-Refactored/
 ├── css/
 │   └── styles.css   Global styles and animations
 ├── js/
-│   └── app.js       Application logic, state, storage, helpers, and screens
+│   ├── core.js      Cryptography and encrypted browser persistence
+│   ├── config.js    Static app data, icons, categories, and templates
+│   ├── state.js     Runtime state, vault persistence, and auto-lock
+│   ├── sample-data.js  Optional demo vault and random profiles
+│   ├── ui.js        Shared rendering, modal, clipboard, and image helpers
+│   └── app.js       Feature screens and application startup
 └── README.md        Project notes
 ```
 
@@ -29,9 +34,14 @@ Vaultora-Refactored/
 - Put static images and other media in `assets/`.
 - Put global visual rules in `css/styles.css`.
 - Keep the document shell and external dependencies in `index.html`.
-- Keep application logic in `js/app.js`; its opening comment documents the current logical sections.
+- Keep cryptography and storage infrastructure in `js/core.js`; load it before `js/app.js`.
+- Keep reusable static defaults and catalogs in `js/config.js`; load it before `js/app.js`.
+- Keep session state and vault save/auto-lock coordination in `js/state.js`; the UI is injected from the app.
+- Keep generated demo records in `js/sample-data.js`; it receives state and ID/time helpers from the app.
+- Keep shared DOM, modal, image, and clipboard helpers in `js/ui.js`.
+- Keep screen and feature behavior in `js/app.js`, grouped by the section headings.
 - Add new reusable helpers before screen renderers; keep screen-specific DOM wiring with its renderer.
-- Use the existing `Storage` abstraction and vault save/load helpers for persistence.
+- Use the `Storage` abstraction from `js/core.js` and vault save/load helpers for persistence.
 - If the persisted vault schema changes, add an explicit migration before relying on the new fields.
 - Avoid renaming storage keys, category IDs, template IDs, or vault fields without a migration plan.
 

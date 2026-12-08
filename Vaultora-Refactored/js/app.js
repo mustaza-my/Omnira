@@ -2,15 +2,12 @@
  * VAULTORA — APPLICATION ENTRY POINT
  * ---------------------------------------------------------------------------
  * Architecture
- *   1. CryptoEngine       Web Crypto helpers (key derivation, encryption, etc.)
- *   2. Storage            IndexedDB persistence with localStorage fallback
- *   3. Constants          Icons, categories, templates, and static app data
- *   4. AppState           Runtime state for the active session and screen
- *   5. Persistence       Vault save/load and auto-lock helpers
- *   6. UI helpers         Toasts, modals, clipboard, image and escaping helpers
- *   7. Domain helpers     Validation, formatting, and vault operations
- *   8–18. Screens         Authentication, home, vault, modules, and settings
- *   19. Bootstrap         Screen dispatch, defaults, and application startup
+ *   js/core.js            Cryptography and encrypted browser persistence
+ *   js/config.js          Static app data, icons, categories, and templates
+ *   js/state.js           Runtime state, vault persistence, and auto-lock
+ *   js/sample-data.js     Optional sample-vault content and demo profiles
+ *   js/ui.js              Shared rendering, modal, clipboard, and image helpers
+ *   js/app.js             Feature screens and bootstrap
  *
  * Maintenance notes
  *   - Keep DOM rendering inside the screen renderer functions.
@@ -18,1250 +15,57 @@
  *   - Route persistence through Storage and saveVault() rather than writing
  *     directly to browser storage from feature screens.
  *   - Preserve the existing vault data shape unless a migration is added.
- *   - This refactor is structural; feature logic and stored data formats are
- *     intentionally left unchanged.
+ *   - Keep encryption payloads and storage keys stable unless a migration is added.
  */
 
 (() => {
   'use strict';
 
-  // =========================================================================
-  // 1. CRYPTOGRAPHY ENGINE (AES-256-GCM + PBKDF2-SHA256 600k + CSPRNG)
-  // =========================================================================
-  const CryptoEngine = {
-    PBKDF2_ITERATIONS: 600000,
-    enc: new TextEncoder(),
-    dec: new TextDecoder(),
+  const { CryptoEngine, Storage } = window.VaultoraCore;
 
-    randomBytes(len) {
-      const b = new Uint8Array(len);
-      crypto.getRandomValues(b);
-      return b;
-    },
+  const {
+    HERO_BG_IMG,
+    VAULTORA_LOGO_IMG,
+    uid,
+    nowISO,
+    SVG_ICONS,
+    iconSvg,
+    PREDEFINED_APPS,
+    ICON_SUGGESTION_KEYWORDS,
+    MY_BANKS_DB,
+    MY_STORES_DB,
+    MY_PLACES_DB,
+    MY_INSURERS_DB,
+    CATEGORY_INPUT_SUGGESTIONS,
+    CATEGORY_ALLOWED_BRANDS,
+    VEHICLE_QUICK_FILL_DB,
+    matchVehicleQuickFill,
+    suggestIconFromDatabase,
+    DEFAULT_CATEGORIES,
+    DEFAULT_TEMPLATES,
+    FIELD_TYPES,
+    SENSITIVE_FIELD_TYPES
+  } = window.VaultoraConfig;
 
-    toBase64(u8) {
-      let bin = '';
-      const chunk = 0x8000;
-      for (let i = 0; i < u8.length; i += chunk) {
-        bin += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
-      }
-      return btoa(bin);
-    },
-
-    fromBase64(b64) {
-      const bin = atob(b64);
-      const u8 = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-      return u8;
-    },
-
-    async deriveKey(password, saltBytes, iterations = this.PBKDF2_ITERATIONS) {
-      const keyMaterial = await crypto.subtle.importKey(
-        'raw', this.enc.encode(password), 'PBKDF2', false, ['deriveKey']
-      );
-      return crypto.subtle.deriveKey(
-        { name: 'PBKDF2', salt: saltBytes, iterations, hash: 'SHA-256' },
-        keyMaterial,
-        { name: 'AES-GCM', length: 256 },
-        false,
-        ['encrypt', 'decrypt']
-      );
-    },
-
-    async hashVerifier(password, saltBytes) {
-      const keyMaterial = await crypto.subtle.importKey(
-        'raw', this.enc.encode(password), 'PBKDF2', false, ['deriveBits']
-      );
-      const bits = await crypto.subtle.deriveBits(
-        { name: 'PBKDF2', salt: saltBytes, iterations: 100000, hash: 'SHA-256' },
-        keyMaterial, 256
-      );
-      return this.toBase64(new Uint8Array(bits));
-    },
-
-    async encryptJSON(obj, key) {
-      const iv = this.randomBytes(12);
-      const plaintext = this.enc.encode(JSON.stringify(obj));
-      const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext);
-      return {
-        v: 1,
-        alg: 'AES-256-GCM',
-        iv: this.toBase64(iv),
-        ct: this.toBase64(new Uint8Array(cipherBuf))
-      };
-    },
-
-    async decryptJSON(payload, key) {
-      const iv = this.fromBase64(payload.iv);
-      const ct = this.fromBase64(payload.ct);
-      const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
-      return JSON.parse(this.dec.decode(plainBuf));
-    },
-
-    async sha1Hex(str) {
-      const buf = await crypto.subtle.digest('SHA-1', this.enc.encode(str));
-      return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-    },
-
-    generateRecoveryKey() {
-      const raw = this.randomBytes(24);
-      const hex = Array.from(raw).map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-      return hex.match(/.{1,6}/g).join('-');
-    },
-
-    generatePassword(opts) {
-      const upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-      const lower = 'abcdefghijklmnopqrstuvwxyz';
-      const nums = '0123456789';
-      const syms = '!@#$%^&*()-_=+[]{};:,.<>?';
-      let pool = '';
-      if (opts.upper) pool += upper;
-      if (opts.lower) pool += lower;
-      if (opts.numbers) pool += nums;
-      if (opts.symbols) pool += syms;
-      if (opts.exclude) {
-        const ex = new Set(opts.exclude.split(''));
-        pool = pool.split('').filter(c => !ex.has(c)).join('');
-      }
-      if (!pool) pool = lower + nums;
-      const len = Math.max(4, Math.min(128, opts.length || 16));
-      const arr = new Uint32Array(len);
-      crypto.getRandomValues(arr);
-      let out = '';
-      for (let i = 0; i < len; i++) out += pool[arr[i] % pool.length];
-      return out;
-    }
-  };
-
-  // =========================================================================
-  // 2. PERSISTENT ENCRYPTED STORAGE (IndexedDB + localStorage fallback)
-  // =========================================================================
-  const Storage = {
-    DB_NAME: 'PersonalVaultDB_v1',
-    STORE: 'vault_store',
-    db: null,
-
-    async init() {
-      if (this.db) return;
-      return new Promise((resolve) => {
-        try {
-          const req = indexedDB.open(this.DB_NAME, 1);
-          req.onupgradeneeded = (e) => {
-            const db = e.target.result;
-            if (!db.objectStoreNames.contains(this.STORE)) db.createObjectStore(this.STORE);
-          };
-          req.onsuccess = (e) => { this.db = e.target.result; resolve(); };
-          req.onerror = () => resolve();
-        } catch { resolve(); }
-      });
-    },
-
-    async get(key) {
-      await this.init();
-      if (this.db) {
-        return new Promise((resolve) => {
-          try {
-            const tx = this.db.transaction(this.STORE, 'readonly');
-            const req = tx.objectStore(this.STORE).get(key);
-            req.onsuccess = () => resolve(req.result ?? null);
-            req.onerror = () => resolve(this._lsGet(key));
-          } catch { resolve(this._lsGet(key)); }
-        });
-      }
-      return this._lsGet(key);
-    },
-
-    async set(key, val) {
-      await this.init();
-      if (this.db) {
-        return new Promise((resolve) => {
-          try {
-            const tx = this.db.transaction(this.STORE, 'readwrite');
-            tx.objectStore(this.STORE).put(val, key);
-            tx.oncomplete = () => resolve(true);
-            tx.onerror = () => { this._lsSet(key, val); resolve(true); };
-          } catch { this._lsSet(key, val); resolve(true); }
-        });
-      }
-      this._lsSet(key, val);
-      return true;
-    },
-
-    _lsGet(k) {
-      try { const v = localStorage.getItem('pv_' + k); return v ? JSON.parse(v) : null; } catch { return null; }
-    },
-    _lsSet(k, v) {
-      try { localStorage.setItem('pv_' + k, JSON.stringify(v)); } catch {}
-    }
-  };
-
-  // =========================================================================
-  // 3. CONSTANTS, ICONS, DEFAULT CATEGORIES & TEMPLATES
-  // =========================================================================
-  const HERO_BG_IMG = './assets/hero-bg.jpg';
-  const VAULTORA_LOGO_IMG = './assets/vaultora-logo.jpg';
-  const uid = () => crypto.randomUUID ? crypto.randomUUID() : ('id_' + Date.now() + '_' + Math.random().toString(36).slice(2, 9));
-  const nowISO = () => new Date().toISOString();
-
-  const SVG_ICONS = {
-    lock: '<path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z"/>',
-    shield: '<path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75m-3-7.036A11.959 11.959 0 0 1 3.598 6 11.99 11.99 0 0 0 3 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285Z"/>',
-    bank: '<path stroke-linecap="round" stroke-linejoin="round" d="M12 21v-8.25M15.75 21v-8.25M8.25 21v-8.25M3 9l9-6 9 6m-1.5 12V10.332A48.36 48.36 0 0 0 12 9.75c-2.551 0-5.056.2-7.5.582V21M3 21h18M12 6.75h.008v.008H12V6.75Z"/>',
-    card: '<path stroke-linecap="round" stroke-linejoin="round" d="M2.25 8.25h19.5M2.25 9h19.5m-16.5 5.25h6m-6 2.25h3m-3.75 3h15a2.25 2.25 0 0 0 2.25-2.25V6.75A2.25 2.25 0 0 0 19.5 4.5h-15a2.25 2.25 0 0 0-2.25 2.25v10.5A2.25 2.25 0 0 0 4.5 19.5Z"/>',
-    globe: '<path stroke-linecap="round" stroke-linejoin="round" d="M12 21a9.004 9.004 0 0 0 8.716-6.747M12 21a9.004 9.004 0 0 1-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 0 1 7.843 4.582M12 3a8.997 8.997 0 0 0-7.843 4.582m15.686 0A11.953 11.953 0 0 1 12 10.5c-2.998 0-5.74-1.1-7.843-2.918m15.686 0A8.959 8.959 0 0 1 21 12c0 .778-.099 1.533-.284 2.253m0 0A17.919 17.919 0 0 1 12 16.5c-3.162 0-6.133-.815-8.716-2.247m0 0A9.015 9.015 0 0 1 3 12c0-1.605.42-3.113 1.157-4.418"/>',
-    mail: '<path stroke-linecap="round" stroke-linejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 0 1-2.25 2.25h-15a2.25 2.25 0 0 1-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0 0 19.5 4.5h-15a2.25 2.25 0 0 0-2.25 2.25m19.5 0v.243a2.25 2.25 0 0 1-1.07 1.916l-7.5 4.615a2.25 2.25 0 0 1-2.36 0L3.32 8.91a2.25 2.25 0 0 1-1.07-1.916V6.75"/>',
-    key: '<path stroke-linecap="round" stroke-linejoin="round" d="M15.75 5.25a3 3 0 0 1 3 3m3 0a6 6 0 0 1-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1 1 21.75 8.25Z"/>',
-    wallet: '<path stroke-linecap="round" stroke-linejoin="round" d="M21 12a2.25 2.25 0 0 0-2.25-2.25H15a3 3 0 1 1-6 0H5.25A2.25 2.25 0 0 0 3 12m18 0v6a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 18v-6m18 0V9M3 12V9m18 0a2.25 2.25 0 0 0-2.25-2.25H5.25A2.25 2.25 0 0 0 3 9m18 0V6a2.25 2.25 0 0 0-2.25-2.25H5.25A2.25 2.25 0 0 0 3 6v3"/>',
-    user: '<path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.501 20.118a7.5 7.5 0 0 1 14.998 0A17.933 17.933 0 0 1 12 21.75c-2.676 0-5.216-.584-7.499-1.632Z"/>',
-    wifi: '<path stroke-linecap="round" stroke-linejoin="round" d="M8.288 15.038a5.25 5.25 0 0 1 7.424 0M5.106 11.856c3.807-3.808 9.98-3.808 13.788 0M1.924 8.674c5.565-5.565 14.587-5.565 20.152 0M12.53 18.22l-.53.53-.53-.53a.75.75 0 0 1 1.06 0Z"/>',
-    search: '<path stroke-linecap="round" stroke-linejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z"/>',
-    plus: '<path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/>',
-    back: '<path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18"/>',
-    settings: '<path stroke-linecap="round" stroke-linejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.37.49l1.296 2.247a1.125 1.125 0 0 1-.26 1.431l-1.003.827c-.293.241-.438.613-.43.992a7.723 7.723 0 0 1 0 .255c-.008.378.137.75.43.991l1.004.827c.424.35.534.955.26 1.43l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.47 6.47 0 0 1-.22.128c-.331.183-.581.495-.644.869l-.213 1.281c-.09.543-.56.94-1.11.94h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 0 1-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.49l-1.297-2.247a1.125 1.125 0 0 1 .26-1.431l1.004-.827c.292-.24.437-.613.43-.991a6.932 6.932 0 0 1 0-.255c.007-.38-.138-.751-.43-.992l-1.004-.827a1.125 1.125 0 0 1-.26-1.43l1.297-2.247a1.125 1.125 0 0 1 1.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.086.22-.128.332-.183.582-.495.644-.869l.214-1.28Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/>',
-    star: '<path stroke-linecap="round" stroke-linejoin="round" d="M11.48 3.499a.562.562 0 0 1 1.04 0l2.125 5.111a.563.563 0 0 0 .475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 0 0-.182.557l1.285 5.385a.562.562 0 0 1-.84.61l-4.725-2.885a.562.562 0 0 0-.586 0L6.982 20.54a.562.562 0 0 1-.84-.61l1.285-5.386a.562.562 0 0 0-.182-.557l-4.204-3.602a.562.562 0 0 1 .321-.988l5.518-.442a.563.563 0 0 0 .475-.345L11.48 3.5Z"/>',
-    trash: '<path stroke-linecap="round" stroke-linejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0"/>',
-    copy: '<path stroke-linecap="round" stroke-linejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 0 1-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 0 1 1.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 0 0-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 0 1-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 0 0-3.375-3.375h-1.5a1.125 1.125 0 0 1-1.125-1.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H9.75"/>',
-    eye: '<path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 0 1 0-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/>',
-    eyeOff: '<path stroke-linecap="round" stroke-linejoin="round" d="M3.98 8.223A10.477 10.477 0 0 0 1.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.451 10.451 0 0 1 12 4.5c4.756 0 8.773 3.162 10.065 7.498a10.522 10.522 0 0 1-4.293 5.774M6.228 6.228 3 3m3.228 3.228 3.65 3.65m7.894 7.894L21 21m-3.228-3.228-3.65-3.65m0 0a3 3 0 1 0-4.243-4.243m4.242 4.242L9.88 9.88"/>',
-    edit: '<path stroke-linecap="round" stroke-linejoin="round" d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0 1 15.75 21H5.25A2.25 2.25 0 0 1 3 18.75V8.25A2.25 2.25 0 0 1 5.25 6H10"/>',
-    history: '<path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/>',
-    cloud: '<path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15a4.5 4.5 0 0 0 4.5 4.5H18a3.75 3.75 0 0 0 1.332-7.257 3 3 0 0 0-3.758-3.848 5.25 5.25 0 0 0-10.233 2.33A4.502 4.502 0 0 0 2.25 15Z"/>',
-    folder: '<path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z"/>',
-    heart: '<path stroke-linecap="round" stroke-linejoin="round" d="M21 8.25c0-2.485-2.099-4.5-4.688-4.5-1.935 0-3.597 1.126-4.312 2.733-.715-1.607-2.377-2.733-4.313-2.733C5.1 3.75 3 5.765 3 8.25c0 7.22 9 12 9 12s9-4.78 9-12Z"/>',
-    cart: '<path stroke-linecap="round" stroke-linejoin="round" d="M2.25 3h1.386c.51 0 .955.343 1.087.835l.383 1.437M7.5 14.25a3 3 0 0 0-3 3h15.75m-12.75-3h11.218c1.121-2.3 2.1-4.684 2.924-7.138a60.114 60.114 0 0 0-16.536-1.84M7.5 14.25 5.106 5.272M6 20.25a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0Zm12.75 0a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0Z"/>',
-    briefcase: '<path stroke-linecap="round" stroke-linejoin="round" d="M20.25 14.15v4.25c0 1.094-.787 2.036-1.872 2.18-2.087.277-4.216.42-6.378.42s-4.291-.143-6.378-.42c-1.085-.144-1.872-1.086-1.872-2.18v-4.25m16.5 0a2.18 2.18 0 0 0 .75-1.661V8.706c0-1.081-.768-2.015-1.837-2.175a48.114 48.114 0 0 0-3.413-.387m4.5 8.006c-.194.165-.42.295-.673.38A23.978 23.978 0 0 1 12 15.75c-2.648 0-5.195-.429-7.577-1.22a2.016 2.016 0 0 1-.673-.38m0 0A2.18 2.18 0 0 1 3 12.489V8.706c0-1.081.768-2.015 1.837-2.175a48.111 48.111 0 0 1 3.413-.387m7.5 0V5.25A2.25 2.25 0 0 0 13.5 3h-3a2.25 2.25 0 0 0-2.25 2.25v.894m7.5 0a48.667 48.667 0 0 0-7.5 0M12 12.75h.008v.008H12v-.008Z"/>',
-    download: '<path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3"/>',
-    bolt: '<path stroke-linecap="round" stroke-linejoin="round" d="m3.75 13.5 10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75Z"/>',
-    bell: '<path stroke-linecap="round" stroke-linejoin="round" d="M14.857 17.082a23.848 23.848 0 0 0 5.454-1.31A8.967 8.967 0 0 1 18 9.75V9A6 6 0 0 0 6 9v.75a8.967 8.967 0 0 1-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 0 1-5.714 0m5.714 0a3 3 0 1 1-5.714 0"/>',
-    info: '<path stroke-linecap="round" stroke-linejoin="round" d="m11.25 11.25.041-.02a.75.75 0 0 1 1.063.852l-.708 2.836a.75.75 0 0 0 1.063.853l.041-.021M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-3.75h.008v.008H12V8.25Z"/>',
-    car: '<path stroke-linecap="round" stroke-linejoin="round" d="M8.25 18.75a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m3 0h6m-9 0H3.375a1.125 1.125 0 0 1-1.125-1.125V14.25m17.25 4.5a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m3 0h1.125c.621 0 1.129-.504 1.09-1.124a17.902 17.902 0 0 0-3.213-9.193 2.056 2.056 0 0 0-1.58-.86H14.25M16.5 18.75h-2.25m0-11.177v-.958c0-.568-.422-1.048-.987-1.106a48.554 48.554 0 0 0-10.026 0 1.106 1.106 0 0 0-.987 1.106v7.635m12-6.677v6.677m0 4.5v-4.5m0 0h-12"/>',
-    check: '<path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5"/>',
-    grid: '<path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25A2.25 2.25 0 0 1 13.5 18v-2.25Z"/>',
-    gem: '<path stroke-linecap="round" stroke-linejoin="round" d="M6 3h12l4 6-10 12L2 9l4-6Zm0 0 6 18m6-18-6 18M2 9h20"/>',
-    leaf: '<path stroke-linecap="round" stroke-linejoin="round" d="M12 21c-4.97 0-9-4.03-9-9 0-5.5 6.5-9 9-9s9 3.5 9 9c0 4.97-4.03 9-9 9Zm0 0V9m0 4 4-3m-4 6-4-3"/>'
-  };
-
-  function iconSvg(name, cls = 'w-5 h-5', filled = false) {
-    const path = SVG_ICONS[name] || SVG_ICONS.lock;
-    return `<svg xmlns="http://www.w3.org/2000/svg" fill="${filled ? 'currentColor' : 'none'}" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor" class="${cls}">${path}</svg>`;
-  }
-
-  const PREDEFINED_APPS = [
-    { id: 'mydigitalid', name: 'MyDigitalID', bg: '#1e3a8a', fg: '#ffffff', short: 'ID' },
-    { id: 'myjpj', name: 'MyJPJ', bg: '#0f766e', fg: '#ffffff', short: 'JPJ' },
-    { id: 'mytax', name: 'MyTax', bg: '#1d4ed8', fg: '#ffffff', short: 'TAX' },
-    { id: 'maybank', name: 'Maybank', bg: '#eab308', fg: '#0f172a', short: 'MBB' },
-    { id: 'bsn', name: 'myBSN', bg: '#0284c7', fg: '#ffffff', short: 'BSN' },
-    { id: 'cimb', name: 'CIMB', bg: '#dc2626', fg: '#ffffff', short: 'CIMB' },
-    { id: 'tng', name: "Touch 'n Go", bg: '#2563eb', fg: '#ffffff', short: 'TnG' },
-    { id: 'grab', name: 'Grab', bg: '#16a34a', fg: '#ffffff', short: 'GRAB' },
-    { id: 'google', name: 'Google', bg: '#ea4335', fg: '#ffffff', short: 'G' },
-    { id: 'github', name: 'GitHub', bg: '#18181b', fg: '#ffffff', short: 'GH' },
-    { id: 'shopee', name: 'Shopee', bg: '#ea580c', fg: '#ffffff', short: 'SP' },
-    { id: 'netflix', name: 'Netflix', bg: '#b91c1c', fg: '#ffffff', short: 'N' },
-    { id: 'toyota', name: 'Toyota', bg: '#1e293b', fg: '#ffffff', short: 'TYT' },
-    { id: 'perodua', name: 'Perodua', bg: '#15803d', fg: '#ffffff', short: 'P2' },
-    { id: 'proton', name: 'Proton', bg: '#334155', fg: '#ffffff', short: 'PRT' },
-    { id: 'honda', name: 'Honda', bg: '#b91c1c', fg: '#ffffff', short: 'HND' },
-    { id: 'yamaha', name: 'Yamaha', bg: '#1d4ed8', fg: '#ffffff', short: 'YMH' }
-  ];
-
-  const ICON_SUGGESTION_KEYWORDS = [
-    { keys: ['toyota', 'vios', 'camry', 'hilux', 'corolla', 'yaris', 'veloz'], icon: { type: 'app', value: 'toyota' }, label: 'Toyota' },
-    { keys: ['perodua', 'bezza', 'myvi', 'axia', 'ativa', 'alza', 'aruz'], icon: { type: 'app', value: 'perodua' }, label: 'Perodua' },
-    { keys: ['proton', 'saga', 'x50', 'x70', 's70', 'persona', 'iriz', 'exora'], icon: { type: 'app', value: 'proton' }, label: 'Proton' },
-    { keys: ['honda', 'civic', 'city', 'hrv', 'hr-v', 'crv', 'cr-v', 'rs150', 'rs-x', 'vario'], icon: { type: 'app', value: 'honda' }, label: 'Honda' },
-    { keys: ['yamaha', 'y15', 'y15zr', 'nvx', 'lc135', 'nmax'], icon: { type: 'app', value: 'yamaha' }, label: 'Yamaha' },
-    { keys: ['bsn', 'mybsn'], icon: { type: 'app', value: 'bsn' }, label: 'myBSN' },
-    { keys: ['maybank', 'mbb', 'maybank2u'], icon: { type: 'app', value: 'maybank' }, label: 'Maybank' },
-    { keys: ['cimb', 'cimbclicks'], icon: { type: 'app', value: 'cimb' }, label: 'CIMB' },
-    { keys: ['mydigitalid', 'digital id', 'digitalid'], icon: { type: 'app', value: 'mydigitalid' }, label: 'MyDigitalID' },
-    { keys: ['myjpj', 'jpj'], icon: { type: 'app', value: 'myjpj' }, label: 'MyJPJ' },
-    { keys: ['mytax', 'lhdn', 'hasil'], icon: { type: 'app', value: 'mytax' }, label: 'MyTax' },
-    { keys: ['tng', 'touch n go', 'touchngo'], icon: { type: 'app', value: 'tng' }, label: "Touch 'n Go" },
-    { keys: ['grab'], icon: { type: 'app', value: 'grab' }, label: 'Grab' },
-    { keys: ['google', 'gmail'], icon: { type: 'app', value: 'google' }, label: 'Google' },
-    { keys: ['github'], icon: { type: 'app', value: 'github' }, label: 'GitHub' },
-    { keys: ['shopee'], icon: { type: 'app', value: 'shopee' }, label: 'Shopee' },
-    { keys: ['netflix'], icon: { type: 'app', value: 'netflix' }, label: 'Netflix' },
-    { keys: ['wifi', 'wi-fi', 'router', 'unifi', 'maxis'], icon: { type: 'svg', value: 'wifi' }, label: 'Wi-Fi' }
-  ];
-
-  const MY_BANKS_DB = [
-    'Maybank2u', 'MAE by Maybank', 'CIMB Clicks', 'Public Bank PBe', 'RHB Now',
-    'myBSN', 'Hong Leong Connect', 'AmOnline (AmBank)', 'Bank Islam', 'Bank Rakyat',
-    'OCBC Malaysia', 'UOB TMRW', 'HSBC Malaysia', 'Standard Chartered MY',
-    'GXBank', 'AEON Bank', 'Boost Bank', 'Alliance Bank', 'Affin Bank', 'Agrobank'
-  ];
-
-  const MY_STORES_DB = [
-    'NSK Trade City', '99 Speedmart', "Lotus's", 'Mydin', 'Jaya Grocer',
-    'Village Grocer', 'AEON', 'Giant', 'KK Mart', 'MR.DIY', 'Eco-Shop',
-    "Watson's", 'Guardian', 'Shopee', 'Lazada', 'TikTok Shop', 'IKEA Malaysia',
-    'Public Gold', 'Habib Jewels', 'Poh Kong', 'Tomei', 'Gold Shop KL'
-  ];
-
-  const MY_PLACES_DB = [
-    'Kuala Lumpur', 'Petaling Jaya', 'Subang Jaya', 'Shah Alam', 'Puchong',
-    'Klang', 'Cheras', 'Ampang', 'Damansara', 'Bangsar', 'Cyberjaya', 'Putrajaya',
-    'Johor Bahru', 'George Town (Penang)', 'Ipoh', 'Melaka', 'Seremban', 'Kuantan',
-    'Kota Kinabalu', 'Kuching', 'Alor Setar', 'Kota Bharu', 'Kuala Terengganu',
-    'Miri', 'Mid Valley Megamall', 'Pavilion KL', 'Sunway Pyramid', '1 Utama', 'IOI City Mall'
-  ];
-
-  const MY_INSURERS_DB = [
-    'Etiqa', 'Allianz Malaysia', 'Takaful Malaysia', 'Takaful Ikhlas',
-    'Zurich Malaysia', 'AIG Malaysia', 'MSIG Malaysia', 'Kurnia', 'Liberty Insurance', 'AIA Malaysia', 'Prudential BSN'
-  ];
-
-  const CATEGORY_INPUT_SUGGESTIONS = {
-    cat_vehicles: { placeholder: 'e.g., Perodua Bezza, Proton Saga, Honda City, BYD Atto 3', items: ['Perodua Bezza', 'Perodua Myvi', 'Proton Saga', 'Proton X50', 'Honda City', 'Toyota Vios', 'BYD Atto 3', 'Yamaha Y15ZR'] },
-    cat_vehicles_car: { placeholder: 'e.g., Perodua Bezza, Proton Saga, Honda City', items: ['Perodua Bezza', 'Perodua Myvi', 'Proton Saga', 'Proton X50', 'Honda City', 'Toyota Vios', 'BYD Atto 3'] },
-    cat_vehicles_moto: { placeholder: 'e.g., Yamaha Y15ZR, Honda RS-X, Modenas Kriss', items: ['Yamaha Y15ZR', 'Honda RS-X', 'Yamaha NVX', 'Yamaha LC135', 'Modenas Kriss 110', 'Honda Vario 160'] },
-    cat_banks: { placeholder: 'e.g., Maybank2u, CIMB Clicks, GXBank, myBSN', items: ['Maybank2u', 'CIMB Clicks', 'Public Bank PBe', 'RHB Now', 'myBSN', 'Hong Leong Connect', 'Bank Islam', 'GXBank', 'AEON Bank'] },
-    cat_cards: { placeholder: 'e.g., Maybank Visa, MAE Debit, CIMB Octo, myBSN Debit', items: ['Maybank Visa', 'MAE Debit', 'CIMB Debit', 'Public Bank Quantum', 'RHB Shell Visa', 'myBSN Debit', 'Hong Leong Wise', 'HSBC Credit', 'GXBank Card'] },
-    cat_gov: { placeholder: 'e.g., MyDigitalID, MyJPJ, MyTax, KWSP, THiJARI', items: ['MyDigitalID', 'MyJPJ', 'MyTax (LHDN)', 'KWSP i-Akaun', 'myASNB', 'THiJARI (Tabung Haji)', 'MySejahtera', 'TNB myTNB', 'SOCSO / PERKESO'] },
-    cat_ewallets: { placeholder: "e.g., Touch 'n Go, MAE, GrabPay, Setel", items: ["Touch 'n Go eWallet", 'MAE', 'GrabPay', 'ShopeePay', 'Boost', 'Setel'] },
-    cat_social: { placeholder: 'e.g., WhatsApp, Instagram, TikTok, Facebook', items: ['WhatsApp', 'Instagram', 'TikTok', 'Facebook', 'X', 'Telegram'] },
-    cat_shopping: { placeholder: 'e.g., Shopee, Lazada, NSK, 99 Speedmart', items: ['Shopee', 'Lazada', 'TikTok Shop', 'NSK Trade City', '99 Speedmart', "Lotus's", 'MR.DIY', 'Zalora'] },
-    cat_jewelry: { placeholder: 'e.g., Public Gold 1 Dinar, MIGA-i, Habib 916', items: ['Public Gold 1 Dinar', 'Public Gold 10 Dinar', 'Public Gold 5g Wafer', 'Maybank MIGA-i', 'Habib Jewels 916', 'Poh Kong 999', 'Silver 10 oz Bar', 'Kijang Emas'] },
-    cat_ladang: { placeholder: 'e.g., Oil Palm Harvest, Rubber Tapping, Cocoa Beans, NPK Fertilizer', items: ['Oil Palm (FFB)', 'Rubber Latex', 'Cocoa Beans', 'Durian Orchard', 'Coconut Plot', 'NPK Fertilizer', 'Weed Control', 'Tractor / Equipment'] },
-    cat_apps: { placeholder: 'e.g., Google, GitHub, Microsoft 365, Canva', items: ['Google', 'GitHub', 'Microsoft 365', 'Apple ID', 'Canva'] },
-    cat_subs: { placeholder: 'e.g., Netflix, Spotify, YouTube Premium, Unifi', items: ['Netflix', 'Spotify', 'YouTube Premium', 'iCloud+', 'Disney+ Hotstar'] },
-    cat_wifi: { placeholder: 'e.g., Unifi Home, Time Fibre, Maxis Fibre', items: ['Unifi Home', 'Time Fibre', 'Maxis Fibre', 'CelcomDigi Fibre', 'Yes 5G', 'Guest Wi-Fi'] },
-    cat_personal: { placeholder: 'e.g., MyKad, Passport, Driving License (CDL)', items: ['MyKad (IC)', 'Malaysian Passport', 'Driving License', 'Medical Card', 'Birth Certificate'] },
-    cat_work: { placeholder: 'e.g., Company Email, HR Portal, LHDN e-Filing', items: ['Work Email', 'HR Portal', 'Slack', 'Microsoft Teams', 'Zoom'] },
-    cat_edu: { placeholder: 'e.g., University Portal, PTPTN, Google Classroom', items: ['University Portal', 'PTPTN', 'Google Classroom', 'Coursera'] },
-    cat_gaming: { placeholder: 'e.g., Steam, PlayStation, Mobile Legends, Valorant', items: ['Steam', 'PlayStation', 'Mobile Legends', 'Valorant', 'Nintendo'] },
-    cat_others: { placeholder: 'e.g., Safe Box PIN, Gate Remote, Condo Access', items: ['Safe Box PIN', 'Autogate Remote', 'Condo Access Card', 'Alarm Code'] }
-  };
-
-  const CATEGORY_ALLOWED_BRANDS = {
-    cat_vehicles: ['toyota', 'perodua', 'proton', 'honda', 'yamaha'],
-    cat_vehicles_car: ['toyota', 'perodua', 'proton', 'honda'],
-    cat_vehicles_moto: ['honda', 'yamaha'],
-    cat_banks: ['bsn', 'maybank', 'cimb'],
-    cat_cards: ['bsn', 'maybank', 'cimb'],
-    cat_gov: ['mydigitalid', 'myjpj', 'mytax'],
-    cat_ewallets: ['tng', 'grab', 'shopee'],
-    cat_apps: ['google', 'github'],
-    cat_subs: ['netflix'],
-    cat_shopping: ['shopee'],
-    cat_wifi: ['wifi']
-  };
-
-  const VEHICLE_QUICK_FILL_DB = [
-    { keys: ['bezza'], brand: 'Perodua', model: 'Bezza', type: 'Car', variants: ['1.0 G', '1.3 X', '1.3 Premium X', '1.3 AV'] },
-    { keys: ['myvi'], brand: 'Perodua', model: 'Myvi', type: 'Car', variants: ['1.3 G', '1.5 X', '1.5 H', '1.5 AV'] },
-    { keys: ['axia'], brand: 'Perodua', model: 'Axia', type: 'Car', variants: ['1.0 E', '1.0 G', '1.0 X', '1.0 SE', '1.0 AV'] },
-    { keys: ['ativa'], brand: 'Perodua', model: 'Ativa', type: 'SUV / MPV', variants: ['1.0 X', '1.0 H', '1.0 AV'] },
-    { keys: ['alza'], brand: 'Perodua', model: 'Alza', type: 'SUV / MPV', variants: ['1.5 X', '1.5 H', '1.5 AV'] },
-    { keys: ['aruz'], brand: 'Perodua', model: 'Aruz', type: 'SUV / MPV', variants: ['1.5 X', '1.5 AV'] },
-    { keys: ['saga'], brand: 'Proton', model: 'Saga', type: 'Car', variants: ['1.3 Standard', '1.3 Lite', '1.3 Executive', '1.3 Premium', '1.3 Premium S'] },
-    { keys: ['persona'], brand: 'Proton', model: 'Persona', type: 'Car', variants: ['1.6 Standard', '1.6 Executive', '1.6 Premium'] },
-    { keys: ['iriz'], brand: 'Proton', model: 'Iriz', type: 'Car', variants: ['1.3 Standard', '1.6 Executive', '1.6 Active'] },
-    { keys: ['s70'], brand: 'Proton', model: 'S70', type: 'Car', variants: ['1.5T Executive', '1.5T Premium', '1.5T Flagship', '1.5T Flagship X'] },
-    { keys: ['x50'], brand: 'Proton', model: 'X50', type: 'SUV / MPV', variants: ['1.5T Standard', '1.5T Executive', '1.5T Premium', '1.5 TGDi Flagship'] },
-    { keys: ['x70'], brand: 'Proton', model: 'X70', type: 'SUV / MPV', variants: ['1.5 TGDi Standard', '1.5 TGDi Executive', '1.5 TGDi Premium'] },
-    { keys: ['x90'], brand: 'Proton', model: 'X90', type: 'SUV / MPV', variants: ['1.5 TGDi Standard', '1.5 TGDi Executive', '1.5 TGDi Flagship'] },
-    { keys: ['emas', 'e.mas'], brand: 'Proton', model: 'e.MAS 7', type: 'SUV / MPV', variants: ['Prime', 'Premium'] },
-    { keys: ['exora'], brand: 'Proton', model: 'Exora', type: 'SUV / MPV', variants: ['1.6T Executive', '1.6T Premium'] },
-    { keys: ['vios'], brand: 'Toyota', model: 'Vios', type: 'Car', variants: ['1.5 E', '1.5 G', '1.5 GR-S'] },
-    { keys: ['yaris'], brand: 'Toyota', model: 'Yaris', type: 'Car', variants: ['1.5 E', '1.5 G'] },
-    { keys: ['hilux'], brand: 'Toyota', model: 'Hilux', type: 'Truck', variants: ['2.4E', '2.4V', '2.8 Rogue', '2.8 GR-S'] },
-    { keys: ['camry'], brand: 'Toyota', model: 'Camry', type: 'Car', variants: ['2.5 V', '2.5 Hybrid'] },
-    { keys: ['corolla cross', 'cross'], brand: 'Toyota', model: 'Corolla Cross', type: 'SUV / MPV', variants: ['1.8 G', '1.8 V', '1.8 Hybrid', 'GR Sport'] },
-    { keys: ['veloz'], brand: 'Toyota', model: 'Veloz', type: 'SUV / MPV', variants: ['1.5 A/T'] },
-    { keys: ['city'], brand: 'Honda', model: 'City', type: 'Car', variants: ['1.5 S', '1.5 E', '1.5 V', '1.5 RS', 'e:HEV RS'] },
-    { keys: ['civic'], brand: 'Honda', model: 'Civic', type: 'Car', variants: ['1.5 E', '1.5 V', '1.5 RS', 'e:HEV RS'] },
-    { keys: ['hrv', 'hr-v'], brand: 'Honda', model: 'HR-V', type: 'SUV / MPV', variants: ['1.5 S', '1.5 E', '1.5 V', 'e:HEV RS'] },
-    { keys: ['crv', 'cr-v'], brand: 'Honda', model: 'CR-V', type: 'SUV / MPV', variants: ['1.5T S', '1.5T E', '1.5T V AWD', 'e:HEV RS'] },
-    { keys: ['wrv', 'wr-v'], brand: 'Honda', model: 'WR-V', type: 'SUV / MPV', variants: ['1.5 S', '1.5 E', '1.5 V', '1.5 RS'] },
-    { keys: ['atto 3', 'atto3'], brand: 'BYD', model: 'Atto 3', type: 'SUV / MPV', variants: ['Standard Range', 'Extended Range'] },
-    { keys: ['dolphin'], brand: 'BYD', model: 'Dolphin', type: 'Car', variants: ['Dynamic Standard', 'Premium Extended'] },
-    { keys: ['seal'], brand: 'BYD', model: 'Seal', type: 'Car', variants: ['Dynamic', 'Premium', 'Performance AWD'] },
-    { keys: ['omoda 5', 'omoda'], brand: 'Chery', model: 'Omoda 5', type: 'SUV / MPV', variants: ['C', 'H', 'E5 EV'] },
-    { keys: ['y15zr', 'y15'], brand: 'Yamaha', model: 'Y15ZR', type: 'Motorcycle', variants: ['150cc Standard', 'V2', 'DOXOU'] },
-    { keys: ['y16zr', 'y16'], brand: 'Yamaha', model: 'Y16ZR', type: 'Motorcycle', variants: ['155cc Standard', 'ABS', 'Doxou'] },
-    { keys: ['nvx'], brand: 'Yamaha', model: 'NVX', type: 'Motorcycle', variants: ['155 Standard', '155 ABS'] },
-    { keys: ['lc135'], brand: 'Yamaha', model: 'LC135', type: 'Motorcycle', variants: ['V8 Fi', 'V8 SE'] },
-    { keys: ['nmax'], brand: 'Yamaha', model: 'NMAX', type: 'Motorcycle', variants: ['155 Standard', '155 ABS'] },
-    { keys: ['rs150', 'rs-x', 'rsx'], brand: 'Honda', model: 'RS-X', type: 'Motorcycle', variants: ['150cc Standard', 'ABS', 'Repsol'] },
-    { keys: ['vario'], brand: 'Honda', model: 'Vario', type: 'Motorcycle', variants: ['125', '160 Standard', '160 ABS'] },
-    { keys: ['kriss'], brand: 'Modenas', model: 'Kriss 110', type: 'Motorcycle', variants: ['Drum', 'Disc Brake'] }
-  ];
-
-  function matchVehicleQuickFill(text) {
-    const q = (text || '').trim().toLowerCase();
-    if (!q) return null;
-    return VEHICLE_QUICK_FILL_DB.find(v => v.keys.some(k => q.includes(k))) || null;
-  }
-
-  function suggestIconFromDatabase(text, categoryId = '') {
-    const q = (text || '').trim().toLowerCase();
-    if (!q) return null;
-    const allowed = CATEGORY_ALLOWED_BRANDS[categoryId];
-    for (const item of ICON_SUGGESTION_KEYWORDS) {
-      if (allowed && !allowed.includes(item.icon.value)) continue;
-      if (item.keys.some(k => q.includes(k))) return item;
-    }
-    return null;
-  }
-
-  const DEFAULT_CATEGORIES = [
-    { id: 'cat_gov', name: 'Government', icon: 'shield', color: '#3b82f6', parentId: null, description: 'National ID, tax, and public portals' },
-    { id: 'cat_personal', name: 'Personal', icon: 'user', color: '#8b5cf6', parentId: null, description: 'Personal documents & notes' },
-    { id: 'cat_apps', name: 'Applications', icon: 'globe', color: '#06b6d4', parentId: null, description: 'Software & mobile apps' },
-    { id: 'cat_banks', name: 'Banks', icon: 'bank', color: '#eab308', parentId: null, description: 'Bank accounts & online banking' },
-    { id: 'cat_ewallets', name: 'E-Wallets', icon: 'wallet', color: '#10b981', parentId: null, description: 'Digital wallets & payment apps' },
-    { id: 'cat_cards', name: 'Cards', icon: 'card', color: '#ec4899', parentId: null, description: 'Credit, debit & loyalty cards' },
-    { id: 'cat_social', name: 'Social Media', icon: 'heart', color: '#f43f5e', parentId: null, description: 'Social networks & messaging' },
-    { id: 'cat_shopping', name: 'Shopping', icon: 'cart', color: '#f97316', parentId: null, description: 'E-commerce & retail accounts' },
-    { id: 'cat_work', name: 'Work', icon: 'briefcase', color: '#6366f1', parentId: null, description: 'Workplace & enterprise logins' },
-    { id: 'cat_edu', name: 'Education', icon: 'folder', color: '#14b8a6', parentId: null, description: 'University & learning platforms' },
-    { id: 'cat_gaming', name: 'Gaming', icon: 'bolt', color: '#a855f7', parentId: null, description: 'Game stores & consoles' },
-    { id: 'cat_subs', name: 'Subscriptions', icon: 'star', color: '#0ea5e9', parentId: null, description: 'Streaming & recurring services' },
-    { id: 'cat_vehicles', name: 'Vehicles', icon: 'car', color: '#f97316', parentId: null, description: 'Cars, motorcycles & registration details' },
-    { id: 'cat_wifi', name: 'Wi-Fi', icon: 'wifi', color: '#22c55e', parentId: null, description: 'Router & wireless network keys' },
-    { id: 'cat_ladang', name: 'Land & Plantations', icon: 'folder', color: '#16a34a', parentId: null, description: 'Oil palm, rubber, cocoa beans & land records' },
-    { id: 'cat_jewelry', name: 'Jewelries & Gold', icon: 'star', color: '#eab308', parentId: null, description: 'Gold, jewelry, receipts & valuations' },
-    { id: 'cat_others', name: 'Others', icon: 'key', color: '#64748b', parentId: null, description: 'Miscellaneous records' }
-  ];
-
-  const DEFAULT_TEMPLATES = [
-    {
-      id: 'tpl_bank', name: 'Bank Account', categoryId: 'cat_banks', icon: { type: 'svg', value: 'bank' },
-      fields: [
-        { label: 'Bank Name', type: 'Text', sensitive: false },
-        { label: 'Account Holder', type: 'Text', sensitive: false },
-        { label: 'Account Number', type: 'Account Number', sensitive: true },
-        { label: 'Username', type: 'Text', sensitive: false },
-        { label: 'Password', type: 'Password', sensitive: true },
-        { label: 'PIN', type: 'PIN', sensitive: true },
-        { label: 'Notes', type: 'Multiline Text', sensitive: false }
-      ]
-    },
-    {
-      id: 'tpl_card', name: 'Credit / Debit Card', categoryId: 'cat_cards', icon: { type: 'svg', value: 'card' },
-      fields: [
-        { label: 'Card Name', type: 'Text', sensitive: false },
-        { label: 'Cardholder', type: 'Text', sensitive: false },
-        { label: 'Card Number', type: 'Account Number', sensitive: true },
-        { label: 'Expiration Date', type: 'Text', sensitive: false },
-        { label: 'CVV', type: 'PIN', sensitive: true },
-        { label: 'PIN', type: 'PIN', sensitive: true },
-        { label: 'Notes', type: 'Multiline Text', sensitive: false }
-      ]
-    },
-    {
-      id: 'tpl_gov', name: 'Government Account', categoryId: 'cat_gov', icon: { type: 'svg', value: 'shield' },
-      fields: [
-        { label: 'Service Name', type: 'Text', sensitive: false },
-        { label: 'Username', type: 'Text', sensitive: false },
-        { label: 'Password', type: 'Password', sensitive: true },
-        { label: 'Identification Number', type: 'Account Number', sensitive: true },
-        { label: 'Phone Number', type: 'Phone', sensitive: false },
-        { label: 'Recovery Email', type: 'Email', sensitive: false }
-      ]
-    },
-    {
-      id: 'tpl_social', name: 'Social Media', categoryId: 'cat_social', icon: { type: 'svg', value: 'heart' },
-      fields: [
-        { label: 'Platform', type: 'Text', sensitive: false },
-        { label: 'Username', type: 'Text', sensitive: false },
-        { label: 'Email', type: 'Email', sensitive: false },
-        { label: 'Password', type: 'Password', sensitive: true },
-        { label: 'Recovery Phone', type: 'Phone', sensitive: false },
-        { label: 'Recovery Email', type: 'Email', sensitive: false }
-      ]
-    },
-    {
-      id: 'tpl_ewallet', name: 'E-Wallet', categoryId: 'cat_ewallets', icon: { type: 'svg', value: 'wallet' },
-      fields: [
-        { label: 'Application Name', type: 'Text', sensitive: false },
-        { label: 'Phone Number', type: 'Phone', sensitive: false },
-        { label: 'Email', type: 'Email', sensitive: false },
-        { label: 'Password', type: 'Password', sensitive: true },
-        { label: 'PIN', type: 'PIN', sensitive: true }
-      ]
-    },
-    {
-      id: 'tpl_email', name: 'Email Account', categoryId: 'cat_apps', icon: { type: 'svg', value: 'mail' },
-      fields: [
-        { label: 'Email Address', type: 'Email', sensitive: false },
-        { label: 'Password', type: 'Password', sensitive: true },
-        { label: 'Recovery Email', type: 'Email', sensitive: false },
-        { label: 'Recovery Phone', type: 'Phone', sensitive: false }
-      ]
-    },
-    {
-      id: 'tpl_identity', name: 'Identity Card', categoryId: 'cat_personal', icon: { type: 'svg', value: 'user' },
-      fields: [
-        { label: 'Full Name (As Per IC)', type: 'Text', sensitive: false },
-        { label: 'IC Number', type: 'Account Number', sensitive: true },
-        { label: 'Phone Number', type: 'Phone', sensitive: false },
-        { label: 'Email (Primary)', type: 'Email', sensitive: false },
-        { label: 'No. Gaji', type: 'Custom', sensitive: false },
-        { label: 'No. Daftar Kelahiran', type: 'Custom', sensitive: false },
-        { label: 'Notes', type: 'Multiline Text', sensitive: false }
-      ]
-    },
-    {
-      id: 'tpl_vehicle', name: 'Vehicle', categoryId: 'cat_vehicles', icon: { type: 'svg', value: 'car' },
-      fields: [
-        { label: 'Vehicle Type', type: 'Text', sensitive: false },
-        { label: 'Brand / Company', type: 'Text', sensitive: false },
-        { label: 'Make / Model', type: 'Text', sensitive: false },
-        { label: 'Plate Number', type: 'Text', sensitive: false },
-        { label: 'Chassis Number', type: 'Account Number', sensitive: false },
-        { label: 'Engine Number', type: 'Text', sensitive: false },
-        { label: 'Year', type: 'Number', sensitive: false },
-        { label: 'Color', type: 'Text', sensitive: false },
-        { label: 'Road Tax Expiry', type: 'Date', sensitive: false },
-        { label: 'Insurance Expiry', type: 'Date', sensitive: false },
-        { label: 'Mileage (km)', type: 'Number', sensitive: false },
-        { label: 'Last Service Date', type: 'Date', sensitive: false },
-        { label: 'Notes', type: 'Multiline Text', sensitive: false }
-      ]
-    },
-    {
-      id: 'tpl_ladang', name: 'Plantation / Land Record', categoryId: 'cat_ladang', icon: { type: 'emoji', value: '🌴' },
-      fields: [
-        { label: 'Crop Type', type: 'Text', sensitive: false },
-        { label: 'Yield / Qty', type: 'Text', sensitive: false },
-        { label: 'Lot / Grant No.', type: 'Text', sensitive: false },
-        { label: 'Area (Acres)', type: 'Text', sensitive: false },
-        { label: 'Location', type: 'Text', sensitive: false },
-        { label: 'Harvest / Fertilizer Date', type: 'Date', sensitive: false },
-        { label: 'Expense (RM)', type: 'Number', sensitive: false },
-        { label: 'Harvest / Income (RM)', type: 'Number', sensitive: false },
-        { label: 'Work Checklist', type: 'Checklist', sensitive: false },
-        { label: 'Notes', type: 'Multiline Text', sensitive: false }
-      ]
-    },
-    {
-      id: 'tpl_jewelry', name: 'Jewelry / Gold Purchase', categoryId: 'cat_jewelry', icon: { type: 'emoji', value: '💎' },
-      fields: [
-        { label: 'Item Name / Type', type: 'Text', sensitive: false },
-        { label: 'Purity / Weight (g)', type: 'Text', sensitive: false },
-        { label: 'Store / Jeweller', type: 'Text', sensitive: false },
-        { label: 'Purchase Date', type: 'Date', sensitive: false },
-        { label: 'Quantity', type: 'Number', sensitive: false },
-        { label: 'Purchase Price (RM)', type: 'Number', sensitive: false },
-        { label: 'Current Est. Value (RM)', type: 'Number', sensitive: false },
-        { label: 'Receipt No.', type: 'Text', sensitive: false },
-        { label: 'Checklist', type: 'Checklist', sensitive: false },
-        { label: 'Notes', type: 'Multiline Text', sensitive: false }
-      ]
-    },
-    {
-      id: 'tpl_checklist', name: 'Checklist / Tasks', categoryId: 'cat_others', icon: { type: 'svg', value: 'bolt' },
-      fields: [
-        { label: 'Checklist', type: 'Checklist', sensitive: false },
-        { label: 'Notes', type: 'Multiline Text', sensitive: false }
-      ]
-    }
-  ];
-
-  const FIELD_TYPES = [
-    'Text', 'Password', 'PIN', 'Number', 'Email', 'Phone', 'URL',
-    'Date', 'Date and Time', 'Multiline Text', 'Account Number',
-    'Recovery Code', 'Secret Key', 'Checklist', 'Custom'
-  ];
-
-  const SENSITIVE_FIELD_TYPES = new Set(['Password', 'PIN', 'Account Number', 'Recovery Code', 'Secret Key']);
-
-  // =========================================================================
-  // 4. APPLICATION STATE
-  // =========================================================================
-  const AppState = {
-    meta: null,
-    masterKey: null,
-    vault: null,
-    unlocked: false,
-    screen: 'home',
-    activeProfileId: null,
-    activeNav: 'all',
-    activeEntryId: null,
-    selectedCategoryId: null,
-    selectedTag: null,
-    searchQuery: '',
-    sortBy: 'name_asc',
-    viewMode: 'list',
-    showArchivedProfiles: false,
-    homeTab: 'all',
-    expandedQuickCats: new Set(['cat_vehicles']),
-    jewelryFilter: 'All',
-    shoppingFilter: 'All',
-    shoppingQuickCat: 'Auto',
-    shoppingShowOpts: false,
-    shoppingShowBought: true,
-    shoppingEditId: null,
-    shoppingStoreFilter: 'All',
-    shoppingGroupByStore: false,
-    shoppingShowDetails: false,
-    assetDisplayCurrency: 'MYR',
-    assetRatesOpen: false,
-    selectedVehicleId: null,
-    revealedFields: new Set(),
-    clipboardTimer: null,
-    autoLockTimer: null
-  };
-
-  function createEmptyVault() {
-    return {
-      version: 1,
-      profiles: [],
-      categories: JSON.parse(JSON.stringify(DEFAULT_CATEGORIES)),
-      templates: JSON.parse(JSON.stringify(DEFAULT_TEMPLATES)),
-      entries: [],
-      backups: [],
-      assetMarket: { goldUsdOz: 3808.60, silverUsdOz: 46.07, usdMyr: 4.1604 },
-      assetShoppingList: [],
-      settings: {
-        theme: 'dark',
-        autoLockMinutes: 5,
-        clipboardClearSeconds: 30,
-        trashAutoCleanDays: 30,
-        viewMode: 'list',
-        driveClientId: '',
-        driveConnectedEmail: '',
-        autoBackupFrequency: 'manual',
-        backupRetention: 10,
-        lastBackupAt: null,
-        dashboardWidgets: {
-          totalEntries: true,
-          totalCategories: true,
-          favorites: true,
-          lastBackup: true
-        }
-      }
-    };
-  }
-
-  // =========================================================================
-  // 5. PERSISTENCE & AUTO-LOCK HELPERS
-  // =========================================================================
-  async function saveVault() {
-    if (!AppState.unlocked || !AppState.masterKey || !AppState.vault) return;
-    const encrypted = await CryptoEngine.encryptJSON(AppState.vault, AppState.masterKey);
-    await Storage.set('vault_enc', encrypted);
-  }
-
-  async function saveMeta() {
-    await Storage.set('vault_meta', AppState.meta);
-  }
-
-  function resetAutoLock() {
-    if (AppState.autoLockTimer) clearTimeout(AppState.autoLockTimer);
-    if (!AppState.unlocked || !AppState.vault) return;
-    const mins = AppState.vault.settings.autoLockMinutes || 0;
-    if (mins > 0) {
-      AppState.autoLockTimer = setTimeout(() => {
-        lockVault('Vault locked automatically after inactivity.');
-      }, mins * 60 * 1000);
-    }
-  }
-
-  function lockVault(reason = 'Vault locked.') {
-    AppState.masterKey = null;
-    AppState.vault = null;
-    AppState.unlocked = false;
-    AppState.activeProfileId = null;
-    AppState.activeEntryId = null;
-    AppState.revealedFields.clear();
-    if (AppState.autoLockTimer) clearTimeout(AppState.autoLockTimer);
-    showToast(reason, 'info');
-    render();
-  }
-
-  ['click', 'keydown', 'touchstart'].forEach(ev => {
-    document.addEventListener(ev, () => { if (AppState.unlocked) resetAutoLock(); }, { passive: true });
+  const { showToast } = window.VaultoraUI;
+  const { AppState, createEmptyVault, saveVault, saveMeta, resetAutoLock, lockVault } = window.VaultoraState({
+    CryptoEngine, Storage, DEFAULT_CATEGORIES, DEFAULT_TEMPLATES, showToast, render
   });
+  const {
+    esc,
+    openModal,
+    closeModal,
+    copySensitive,
+    openImageCropperModal,
+    renderPlaceholderArt,
+    renderEntryIcon,
+    renderProfileAvatar,
+    passwordStrength
+  } = window.VaultoraUI.createUI({ AppState, iconSvg, SVG_ICONS, PREDEFINED_APPS });
+  const { generateDevRandomUsers, loadSampleDataIntoVault } = window.VaultoraSampleData({ AppState, uid, nowISO });
 
   // =========================================================================
-  // 6. UI HELPERS (Toast, Modal, Clipboard, Image Resizer, Escaping)
-  // =========================================================================
-  function esc(str) {
-    if (str === null || str === undefined) return '';
-    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
-
-  function showToast(msg, type = 'info') {
-    const root = document.getElementById('toast-root');
-    const el = document.createElement('div');
-    const colors = {
-      info: 'bg-slate-800 text-white border-slate-700',
-      success: 'bg-emerald-600 text-white border-emerald-500',
-      warn: 'bg-amber-600 text-white border-amber-500',
-      error: 'bg-rose-600 text-white border-rose-500'
-    };
-    el.className = `px-4 py-2.5 rounded-xl border shadow-xl text-sm font-medium animate-slide-up pointer-events-auto text-center ${colors[type] || colors.info}`;
-    el.textContent = msg;
-    root.appendChild(el);
-    setTimeout(() => { el.remove(); }, 3200);
-  }
-
-  let _modalCleanup = null;
-
-  function openModal(html, onCloseCleanup = null) {
-    if (_modalCleanup) { try { _modalCleanup(); } catch {} _modalCleanup = null; }
-    _modalCleanup = onCloseCleanup;
-    const root = document.getElementById('modal-root');
-    root.innerHTML = `<div class="bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-5 animate-slide-up" onclick="event.stopPropagation()">${html}</div>`;
-    root.classList.remove('hidden');
-    root.classList.add('flex');
-    root.onclick = (e) => { if (e.target === root) closeModal(); };
-  }
-
-  function closeModal() {
-    if (_modalCleanup) { try { _modalCleanup(); } catch {} _modalCleanup = null; }
-    const root = document.getElementById('modal-root');
-    root.classList.add('hidden');
-    root.classList.remove('flex');
-    root.innerHTML = '';
-  }
-
-  async function copySensitive(value, label, isSensitive = true) {
-    if (!value) return showToast('Nothing to copy', 'warn');
-    try {
-      await navigator.clipboard.writeText(value);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = value;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      try { document.execCommand('copy'); } catch {}
-      ta.remove();
-    }
-    const clearSecs = AppState.vault?.settings?.clipboardClearSeconds || 30;
-    if (isSensitive && clearSecs > 0) {
-      if (AppState.clipboardTimer) clearTimeout(AppState.clipboardTimer);
-      showToast(`${label} copied. Clipboard clears in ${clearSecs}s.`, 'success');
-      AppState.clipboardTimer = setTimeout(async () => {
-        try { await navigator.clipboard.writeText(''); } catch {}
-      }, clearSecs * 1000);
-    } else {
-      showToast(`${label} copied.`, 'success');
-    }
-  }
-
-  function openImageCropperModal(file, outputSize = 192, isCircle = false, onCropped, onCancel = null) {
-    if (!file || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      showToast('Supported formats: JPG, PNG, WebP', 'error');
-      if (onCancel) onCancel();
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      const img = new Image();
-      img.onload = () => {
-        const VIEW = 260;
-        const baseScale = Math.max(VIEW / img.width, VIEW / img.height);
-        let zoom = 1;
-        let offsetX = 0;
-        let offsetY = 0;
-        let dragging = false;
-        let startX = 0, startY = 0;
-
-        openModal(`
-          <div class="space-y-3">
-            <div class="flex items-center justify-between">
-              <h2 class="text-lg font-bold">Adjust &amp; Crop Image</h2>
-              <button type="button" id="crop-reset" class="text-xs text-blue-500 font-semibold">Reset</button>
-            </div>
-            <p class="text-xs text-slate-500 dark:text-slate-400">Drag to move position, use slider to resize/zoom.</p>
-            <div class="flex justify-center">
-              <div class="relative rounded-2xl overflow-hidden border-2 border-blue-500/60 bg-slate-900 select-none" style="width:${VIEW}px;height:${VIEW}px;">
-                <canvas id="crop-canvas" width="${VIEW}" height="${VIEW}" class="block w-full h-full cursor-grab active:cursor-grabbing" style="touch-action:none;"></canvas>
-                <div class="pointer-events-none absolute inset-0 border-2 border-white/40 ${isCircle ? 'rounded-full' : 'rounded-2xl'}" style="box-shadow: 0 0 0 9999px rgba(0,0,0,0.35);"></div>
-              </div>
-            </div>
-            <div class="flex items-center gap-3 px-2">
-              <button type="button" id="crop-zout" class="w-8 h-8 rounded-lg bg-slate-200 dark:bg-slate-700 font-bold text-sm">-</button>
-              <input id="crop-zoom" type="range" min="0.4" max="3.5" step="0.02" value="1" class="flex-1" />
-              <button type="button" id="crop-zin" class="w-8 h-8 rounded-lg bg-slate-200 dark:bg-slate-700 font-bold text-sm">+</button>
-            </div>
-            <div class="flex gap-2 pt-1">
-              <button type="button" id="crop-cancel" class="flex-1 py-2.5 rounded-xl bg-slate-200 dark:bg-slate-700 text-sm font-medium">Cancel</button>
-              <button type="button" id="crop-apply" class="flex-1 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-semibold">Apply Crop</button>
-            </div>
-          </div>
-        `);
-
-        const canvas = document.getElementById('crop-canvas');
-        const ctx = canvas.getContext('2d');
-        const zoomSlider = document.getElementById('crop-zoom');
-
-        function draw() {
-          ctx.clearRect(0, 0, VIEW, VIEW);
-          ctx.fillStyle = '#0f172a';
-          ctx.fillRect(0, 0, VIEW, VIEW);
-          const scale = baseScale * zoom;
-          const dw = img.width * scale;
-          const dh = img.height * scale;
-          const dx = (VIEW - dw) / 2 + offsetX;
-          const dy = (VIEW - dh) / 2 + offsetY;
-          ctx.drawImage(img, dx, dy, dw, dh);
-        }
-        draw();
-
-        const getPt = (e) => {
-          const t = e.touches ? e.touches[0] : e;
-          return { x: t.clientX, y: t.clientY };
-        };
-
-        const onMouseMove = (e) => { if (!dragging) return; const p = getPt(e); offsetX = p.x - startX; offsetY = p.y - startY; draw(); };
-        const onMouseUp = () => { dragging = false; };
-        canvas.addEventListener('mousedown', (e) => { dragging = true; const p = getPt(e); startX = p.x - offsetX; startY = p.y - offsetY; });
-        window.addEventListener('mousemove', onMouseMove);
-        window.addEventListener('mouseup', onMouseUp);
-        _modalCleanup = () => {
-          window.removeEventListener('mousemove', onMouseMove);
-          window.removeEventListener('mouseup', onMouseUp);
-        };
-
-        canvas.addEventListener('touchstart', (e) => { e.preventDefault(); dragging = true; const p = getPt(e); startX = p.x - offsetX; startY = p.y - offsetY; }, { passive: false });
-        canvas.addEventListener('touchmove', (e) => { if (!dragging) return; e.preventDefault(); const p = getPt(e); offsetX = p.x - startX; offsetY = p.y - startY; draw(); }, { passive: false });
-        canvas.addEventListener('touchend', () => { dragging = false; });
-
-        zoomSlider.oninput = () => { zoom = parseFloat(zoomSlider.value); draw(); };
-        document.getElementById('crop-zout').onclick = () => { zoom = Math.max(0.4, zoom - 0.15); zoomSlider.value = zoom.toFixed(2); draw(); };
-        document.getElementById('crop-zin').onclick = () => { zoom = Math.min(3.5, zoom + 0.15); zoomSlider.value = zoom.toFixed(2); draw(); };
-        document.getElementById('crop-reset').onclick = () => { zoom = 1; offsetX = 0; offsetY = 0; zoomSlider.value = '1'; draw(); };
-
-        document.getElementById('crop-cancel').onclick = () => {
-          closeModal();
-          if (onCancel) onCancel();
-        };
-
-        document.getElementById('crop-apply').onclick = () => {
-          const out = document.createElement('canvas');
-          out.width = outputSize;
-          out.height = outputSize;
-          const octx = out.getContext('2d');
-          const ratio = outputSize / VIEW;
-          const scale = baseScale * zoom * ratio;
-          const dw = img.width * scale;
-          const dh = img.height * scale;
-          const dx = (outputSize - dw) / 2 + offsetX * ratio;
-          const dy = (outputSize - dh) / 2 + offsetY * ratio;
-          octx.drawImage(img, dx, dy, dw, dh);
-          const dataUrl = out.toDataURL('image/webp', 0.86);
-          closeModal();
-          onCropped(dataUrl);
-        };
-      };
-      img.onerror = () => { showToast('Invalid image file', 'error'); if (onCancel) onCancel(); };
-      img.src = ev.target.result;
-    };
-    reader.onerror = () => { showToast('Failed to read image', 'error'); if (onCancel) onCancel(); };
-    reader.readAsDataURL(file);
-  }
-
-  function renderPlaceholderArt(kind, label = '') {
-    if (kind === 'ladang') {
-      return `<svg viewBox="0 0 400 160" class="w-full h-full object-cover" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
-        <defs><linearGradient id="lg_bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#064e3b"/><stop offset="55%" stop-color="#065f46"/><stop offset="100%" stop-color="#0f172a"/></linearGradient></defs>
-        <rect width="400" height="160" fill="url(#lg_bg)"/>
-        <circle cx="320" cy="42" r="26" fill="#fbbf24" opacity="0.25"/>
-        <path d="M0 120 Q90 85 190 112 T400 105 L400 160 L0 160 Z" fill="#047857" opacity="0.6"/>
-        <path d="M0 135 Q130 108 260 132 T400 128 L400 160 L0 160 Z" fill="#064e3b"/>
-        <g stroke="#34d399" stroke-width="3" fill="none" stroke-linecap="round" opacity="0.75">
-          <path d="M85 130 Q88 95 92 70"/><path d="M92 70 Q68 58 55 72"/><path d="M92 70 Q75 50 95 45"/><path d="M92 70 Q112 52 125 68"/><path d="M92 70 Q114 68 122 84"/>
-          <path d="M180 132 Q182 102 184 82"/><path d="M184 82 Q164 72 155 84"/><path d="M184 82 Q176 64 192 62"/><path d="M184 82 Q204 70 212 85"/>
-        </g>
-      </svg>`;
-    }
-    if (kind === 'vehicle') {
-      return `<div class="w-full h-full bg-gradient-to-br from-slate-800 via-indigo-950 to-slate-900 flex flex-col items-center justify-center p-2">
-        <svg viewBox="0 0 120 60" class="w-20 h-10 text-indigo-300/80" fill="none" stroke="currentColor" stroke-width="2.5">
-          <path d="M18 40 L26 22 Q30 16 40 16 L74 16 Q84 16 90 24 L104 30 Q108 32 108 38 L108 42 L14 42 Z" fill="rgba(99,102,241,0.18)"/>
-          <circle cx="34" cy="43" r="7" fill="#0f172a"/><circle cx="88" cy="43" r="7" fill="#0f172a"/>
-        </svg>
-        <span class="text-[10px] font-semibold text-indigo-200/70 truncate max-w-full">${esc(label || 'Vehicle')}</span>
-      </div>`;
-    }
-    return `<div class="w-full h-full bg-gradient-to-br from-amber-900/70 via-yellow-950 to-slate-900 flex flex-col items-center justify-center p-2">
-      <div class="w-10 h-10 rounded-full bg-gradient-to-br from-amber-300 to-yellow-600 shadow-lg shadow-amber-500/25 flex items-center justify-center text-slate-950 font-bold text-sm">Au</div>
-    </div>`;
-  }
-
-  function renderEntryIcon(iconObj, sizeCls = 'w-10 h-10', textCls = 'text-sm') {
-    if (!iconObj || !iconObj.type) {
-      return `<div class="${sizeCls} rounded-xl bg-blue-500/15 text-blue-500 flex items-center justify-center shrink-0">${iconSvg('lock', 'w-5 h-5')}</div>`;
-    }
-    if (iconObj.type === 'image' && iconObj.value) {
-      return `<img src="${esc(iconObj.value)}" alt="icon" class="${sizeCls} rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700" />`;
-    }
-    if (iconObj.type === 'emoji' && iconObj.value) {
-      return `<div class="${sizeCls} rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 text-xl">${esc(iconObj.value)}</div>`;
-    }
-    if (iconObj.type === 'app') {
-      const app = PREDEFINED_APPS.find(a => a.id === iconObj.value) || PREDEFINED_APPS[0];
-      return `<div class="${sizeCls} rounded-xl flex items-center justify-center shrink-0 font-bold ${textCls} shadow-sm" style="background:${app.bg};color:${app.fg}">${esc(app.short)}</div>`;
-    }
-    return `<div class="${sizeCls} rounded-xl bg-blue-500/15 text-blue-500 flex items-center justify-center shrink-0">${iconSvg(iconObj.value || 'lock', 'w-5 h-5')}</div>`;
-  }
-
-  function renderProfileAvatar(profile, sizeCls = 'w-14 h-14', roundedCls = 'rounded-2xl') {
-    if (profile.iconEmoji && !profile.avatar) {
-      return `<div class="${sizeCls} ${roundedCls} flex items-center justify-center text-2xl shrink-0 border-2" style="background:${esc(profile.color || '#16a34a')}22;border-color:${esc(profile.color || '#16a34a')}">${esc(profile.iconEmoji)}</div>`;
-    }
-    if (profile.avatar) {
-      return `<img src="${esc(profile.avatar)}" alt="${esc(profile.name || 'Unknown')}" class="${sizeCls} ${roundedCls} object-cover border-2 shrink-0" style="border-color:${esc(profile.color || '#3b82f6')}" />`;
-    }
-    return `<div class="${sizeCls} ${roundedCls} bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400 border-2 border-slate-300 dark:border-slate-600 flex items-center justify-center shrink-0 overflow-hidden" title="Unknown User">
-      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="w-3/5 h-3/5 opacity-80">
-        <path fill-rule="evenodd" d="M7.5 6a4.5 4.5 0 1 1 9 0 4.5 4.5 0 0 1-9 0ZM3.751 20.105a8.25 8.25 0 0 1 16.498 0 .75.75 0 0 1-.437.695A18.683 18.683 0 0 1 12 22.5c-2.786 0-5.433-.608-7.812-1.7a.75.75 0 0 1-.437-.695Z" clip-rule="evenodd"/>
-      </svg>
-    </div>`;
-  }
-
-  function passwordStrength(pw) {
-    if (!pw) return { score: 0, label: 'None', color: 'bg-slate-500', text: 'text-slate-400' };
-    let score = 0;
-    if (pw.length >= 8) score++;
-    if (pw.length >= 12) score++;
-    if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) score++;
-    if (/\d/.test(pw)) score++;
-    if (/[^a-zA-Z0-9]/.test(pw)) score++;
-    if (score <= 2) return { score, label: 'Weak', color: 'bg-rose-500', text: 'text-rose-400' };
-    if (score === 3) return { score, label: 'Fair', color: 'bg-amber-500', text: 'text-amber-400' };
-    if (score === 4) return { score, label: 'Strong', color: 'bg-emerald-500', text: 'text-emerald-400' };
-    return { score, label: 'Very Strong', color: 'bg-blue-500', text: 'text-blue-400' };
-  }
-
-  // =========================================================================
-  // 7. SAMPLE VAULT SEEDER (Optional 1-tap demo data)
-  // =========================================================================
-  function makeDevAvatarDataUrl(bg1, bg2, initials) {
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160">
-      <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bg1}"/><stop offset="100%" stop-color="${bg2}"/></linearGradient></defs>
-      <rect width="160" height="160" fill="url(#g)"/>
-      <circle cx="80" cy="60" r="28" fill="rgba(255,255,255,0.28)"/>
-      <path d="M28 148c4-28 24-44 52-44s48 16 52 44" fill="rgba(255,255,255,0.28)"/>
-      <text x="80" y="92" text-anchor="middle" font-family="sans-serif" font-size="36" font-weight="700" fill="#ffffff">${initials}</text>
-    </svg>`;
-    return 'data:image/svg+xml;base64,' + btoa(svg);
-  }
-
-  function generateDevRandomUsers(maxCount = 5) {
-    const count = Math.max(2, Math.min(5, Math.floor(Math.random() * 4) + 2)); // 2 to 5 users
-    const pool = [
-      { name: 'Mustaza', desc: 'Personal Vault', color: '#6366f1', avatar: makeDevAvatarDataUrl('#312e81', '#6366f1', 'M'), plate: 'VBN 1234', car: 'Toyota', ic: '900101-05-7621', phone: '012-345 6789', email: 'mustaza@email.com' },
-      { name: 'Aiman Hakim', desc: 'Work & Vehicles', color: '#10b981', avatar: '', plate: 'JQR 4412', car: 'Honda', ic: '930415-01-3321', phone: '013-982 1140', email: 'aiman.h@email.com' },
-      { name: 'Siti Nur', desc: 'Family & Bills', color: '#ec4899', avatar: makeDevAvatarDataUrl('#831843', '#ec4899', 'SN'), plate: 'WXY 9012', car: 'Saga', ic: '881120-14-5582', phone: '019-221 8890', email: 'sitinur@email.com' },
-      { name: 'Farah Nadia', desc: 'Travel & Cards', color: '#f59e0b', avatar: '', plate: 'VCD 5678', car: 'Bezza', ic: '950708-10-4190', phone: '017-664 3021', email: 'farah.n@email.com' },
-      { name: 'Haziq Zaki', desc: 'Dev & Gaming', color: '#06b6d4', avatar: makeDevAvatarDataUrl('#164e63', '#06b6d4', 'HZ'), plate: 'BPL 8831', car: 'Perodua', ic: '970219-08-6013', phone: '011-552 7734', email: 'haziq.dev@email.com' }
-    ];
-    const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, count);
-    const ts = nowISO();
-    AppState.vault.profiles = [];
-    AppState.vault.entries = [];
-
-    shuffled.forEach((u, idx) => {
-      const pid = uid();
-      const baseUser = u.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-      AppState.vault.profiles.push({
-        id: pid, name: u.name, description: u.desc, color: u.color, avatar: u.avatar,
-        pinHash: '', archived: false, order: idx, createdAt: ts,
-        emails: [
-          { id: uid(), provider: 'Gmail', address: `${baseUser}@gmail.com`, isPrimary: true, notes: 'Main personal email' },
-          { id: uid(), provider: 'Yahoo', address: `${baseUser}@yahoo.com`, isPrimary: false, notes: 'Secondary email' },
-          { id: uid(), provider: 'Outlook', address: `${baseUser}@outlook.com`, isPrimary: false, notes: 'Work & billing' }
-        ]
-      });
-      AppState.vault.entries.push(
-        {
-          id: uid(), profileId: pid, name: 'Identity Card', categoryId: 'cat_personal',
-          icon: { type: 'svg', value: 'user' }, description: 'MyKad & Contact',
-          tags: ['identity'], favorite: true, pinned: false, deletedAt: null,
-          createdAt: ts, updatedAt: ts, accessedAt: ts,
-          fields: [
-            { id: uid(), label: 'Full Name (As Per IC)', type: 'Text', value: u.name.toUpperCase(), sensitive: false },
-            { id: uid(), label: 'IC Number', type: 'Account Number', value: u.ic, sensitive: true },
-            { id: uid(), label: 'Phone Number', type: 'Phone', value: u.phone, sensitive: false },
-            { id: uid(), label: 'No. Gaji', type: 'Custom', value: `GJ-${10400 + idx * 37}`, sensitive: false },
-            { id: uid(), label: 'No. Daftar Kelahiran', type: 'Custom', value: `DK-${88210 + idx * 19}`, sensitive: false },
-            { id: uid(), label: 'Email (Primary)', type: 'Email', value: `${baseUser}@gmail.com`, sensitive: false }
-          ],
-          history: []
-        },
-        {
-          id: uid(), profileId: pid, name: u.car, categoryId: 'cat_vehicles',
-          icon: { type: 'app', value: u.car.toLowerCase() === 'saga' ? 'proton' : u.car.toLowerCase() === 'bezza' ? 'perodua' : 'toyota' },
-          description: `${u.car} Vehicle`, tags: ['vehicle'], favorite: false, pinned: false, deletedAt: null,
-          createdAt: ts, updatedAt: ts, accessedAt: ts,
-          fields: [
-            { id: uid(), label: 'Make / Model', type: 'Text', value: u.car, sensitive: false },
-            { id: uid(), label: 'Plate Number', type: 'Text', value: u.plate, sensitive: false },
-            { id: uid(), label: 'Year', type: 'Number', value: String(2019 + idx), sensitive: false },
-            { id: uid(), label: 'Road Tax Expiry', type: 'Date', value: new Date(Date.now() + (12 + idx * 25) * 86400000).toISOString().slice(0, 10), sensitive: false }
-          ],
-          history: []
-        },
-        {
-          id: uid(), profileId: pid, name: 'myBSN', categoryId: 'cat_cards',
-          icon: { type: 'app', value: 'bsn' }, description: 'Debit Card',
-          tags: ['banking'], favorite: true, pinned: false, deletedAt: null,
-          createdAt: ts, updatedAt: ts, accessedAt: ts,
-          fields: [
-            { id: uid(), label: 'Number', type: 'Account Number', value: `42819000${1000 + idx * 111}`, sensitive: true },
-            { id: uid(), label: 'PIN', type: 'PIN', value: `${102030 + idx}`, sensitive: true }
-          ],
-          history: []
-        }
-      );
-    });
-  }
-
-  function loadSampleDataIntoVault() {
-    const p1 = {
-      id: uid(), name: 'Mustaza', description: 'Personal Vault', color: '#3b82f6', avatar: '', pinHash: '', archived: false, order: 0, createdAt: nowISO(),
-      emails: [
-        { id: uid(), provider: 'Gmail', address: 'mustaza@gmail.com', isPrimary: true, notes: 'Primary personal email' },
-        { id: uid(), provider: 'Yahoo', address: 'mustaza@yahoo.com', isPrimary: false, notes: 'Legacy account' },
-        { id: uid(), provider: 'Outlook', address: 'mustaza@outlook.com', isPrimary: false, notes: 'Work correspondence' }
-      ]
-    };
-    const p2 = { id: uid(), name: 'Family Shared', description: 'Household bills & Wi-Fi', color: '#10b981', avatar: '', pinHash: '', archived: false, order: 1, createdAt: nowISO() };
-    AppState.vault.profiles = [p1, p2];
-
-    const ts = nowISO();
-    AppState.vault.entries = [
-      {
-        id: uid(), profileId: p1.id, name: 'myBSN', categoryId: 'cat_cards',
-        icon: { type: 'app', value: 'bsn' }, description: 'BSN Visa Debit Card',
-        tags: ['banking', 'debit'], favorite: true, pinned: true, deletedAt: null,
-        createdAt: ts, updatedAt: ts, accessedAt: ts,
-        fields: [
-          { id: uid(), label: 'Number', type: 'Account Number', value: '282748382829282', sensitive: true },
-          { id: uid(), label: 'EXP', type: 'Text', value: '02/31', sensitive: false },
-          { id: uid(), label: 'CVV', type: 'PIN', value: '111', sensitive: true },
-          { id: uid(), label: 'PIN', type: 'PIN', value: '000000', sensitive: true }
-        ],
-        history: []
-      },
-      {
-        id: uid(), profileId: p1.id, name: 'MyDigitalID', categoryId: 'cat_gov',
-        icon: { type: 'app', value: 'mydigitalid' }, description: 'National Digital Identity',
-        tags: ['gov', 'identity'], favorite: true, pinned: false, deletedAt: null,
-        createdAt: ts, updatedAt: ts, accessedAt: ts,
-        fields: [
-          { id: uid(), label: 'Username', type: 'Text', value: 'mustaza.id', sensitive: false },
-          { id: uid(), label: 'Password', type: 'Password', value: 'MyD1g!tal#2026', sensitive: true },
-          { id: uid(), label: 'IC Number', type: 'Account Number', value: '900101-05-5123', sensitive: true },
-          { id: uid(), label: 'PIN', type: 'PIN', value: '482910', sensitive: true },
-          { id: uid(), label: 'Recovery Email', type: 'Email', value: 'mustaza@example.com', sensitive: false },
-          { id: uid(), label: 'Notes', type: 'Multiline Text', value: 'Personal account', sensitive: false }
-        ],
-        history: []
-      },
-      {
-        id: uid(), profileId: p1.id, name: 'Maybank2u', categoryId: 'cat_banks',
-        icon: { type: 'app', value: 'maybank' }, description: 'Main savings account',
-        tags: ['banking'], favorite: false, pinned: false, deletedAt: null,
-        createdAt: ts, updatedAt: ts, accessedAt: ts,
-        fields: [
-          { id: uid(), label: 'Username', type: 'Text', value: 'mustaza_mbb', sensitive: false },
-          { id: uid(), label: 'Password', type: 'Password', value: 'Mbb!Secure9921', sensitive: true },
-          { id: uid(), label: 'Account Number', type: 'Account Number', value: '114011882930', sensitive: true },
-          { id: uid(), label: 'Website', type: 'URL', value: 'https://www.maybank2u.com.my', sensitive: false }
-        ],
-        history: []
-      },
-      {
-        id: uid(), profileId: p2.id, name: 'Home Fiber Wi-Fi', categoryId: 'cat_wifi',
-        icon: { type: 'svg', value: 'wifi' }, description: 'Living room router',
-        tags: ['home', 'wifi'], favorite: true, pinned: true, deletedAt: null,
-        createdAt: ts, updatedAt: ts, accessedAt: ts,
-        fields: [
-          { id: uid(), label: 'SSID', type: 'Text', value: 'MustazaHome_5G', sensitive: false },
-          { id: uid(), label: 'Password', type: 'Password', value: 'HomeWifi#2026!', sensitive: true }
-        ],
-        history: []
-      },
-      {
-        id: uid(), profileId: p1.id, name: 'Toyota', categoryId: 'cat_vehicles',
-        icon: { type: 'app', value: 'toyota' }, description: 'Toyota Vios',
-        tags: ['vehicle', 'car'], favorite: false, pinned: false, deletedAt: null,
-        createdAt: ts, updatedAt: ts, accessedAt: ts,
-        fields: [
-          { id: uid(), label: 'Make / Model', type: 'Text', value: 'Toyota Vios 1.5G', sensitive: false },
-          { id: uid(), label: 'Plate Number', type: 'Text', value: 'VBN 1234', sensitive: false },
-          { id: uid(), label: 'Chassis Number', type: 'Account Number', value: 'PN153SY5100123456', sensitive: false },
-          { id: uid(), label: 'Engine Number', type: 'Text', value: '2NR-X918273', sensitive: false },
-          { id: uid(), label: 'Year', type: 'Number', value: '2022', sensitive: false },
-          { id: uid(), label: 'Color', type: 'Text', value: 'Silver Metallic', sensitive: false }
-        ],
-        history: []
-      },
-      {
-        id: uid(), profileId: p1.id, name: 'Bezza', categoryId: 'cat_vehicles',
-        icon: { type: 'app', value: 'perodua' }, description: 'Perodua Bezza',
-        tags: ['vehicle', 'car'], favorite: false, pinned: false, deletedAt: null,
-        createdAt: ts, updatedAt: ts, accessedAt: ts,
-        fields: [
-          { id: uid(), label: 'Make / Model', type: 'Text', value: 'Perodua Bezza 1.3 AV', sensitive: false },
-          { id: uid(), label: 'Plate Number', type: 'Text', value: 'VCD 5678', sensitive: false },
-          { id: uid(), label: 'Chassis Number', type: 'Account Number', value: 'PM2B300S000987654', sensitive: false },
-          { id: uid(), label: 'Engine Number', type: 'Text', value: '1NR-VE445566', sensitive: false },
-          { id: uid(), label: 'Year', type: 'Number', value: '2023', sensitive: false },
-          { id: uid(), label: 'Color', type: 'Text', value: 'Granite Grey', sensitive: false }
-        ],
-        history: []
-      },
-      {
-        id: uid(), profileId: p1.id, name: 'Saga', categoryId: 'cat_vehicles',
-        icon: { type: 'app', value: 'proton' }, description: 'Proton Saga',
-        tags: ['vehicle', 'car'], favorite: false, pinned: false, deletedAt: null,
-        createdAt: ts, updatedAt: ts, accessedAt: ts,
-        fields: [
-          { id: uid(), label: 'Make / Model', type: 'Text', value: 'Proton Saga 1.3 Premium', sensitive: false },
-          { id: uid(), label: 'Plate Number', type: 'Text', value: 'WXY 9012', sensitive: false },
-          { id: uid(), label: 'Chassis Number', type: 'Account Number', value: 'PL1BT3STR00554433', sensitive: false },
-          { id: uid(), label: 'Engine Number', type: 'Text', value: '4G13P-778899', sensitive: false },
-          { id: uid(), label: 'Year', type: 'Number', value: '2021', sensitive: false },
-          { id: uid(), label: 'Color', type: 'Text', value: 'Jet Grey', sensitive: false }
-        ],
-        history: []
-      }
-    ];
-    // Add sample Land & Plantation (Oil Palm, Rubber, Cocoa Beans) & Assets spaces
-    const pLadang = {
-      id: uid(), name: 'Palm Oil Estate', description: 'Oil Palm & Fertilizer Records', color: '#16a34a', avatar: '', spaceType: 'ladang', iconEmoji: '🌴',
-      pinHash: '', archived: false, order: 10, createdAt: ts, emails: [],
-      farmStats: { crop: 'Oil Palm', area: '3 Acres', trees: '150', age: '4 Years' }
-    };
-    const pLadang2 = {
-      id: uid(), name: 'Cocoa & Rubber Plot', description: 'Cocoa Beans & Rubber Latex', color: '#059669', avatar: '', spaceType: 'ladang', iconEmoji: '🌱',
-      pinHash: '', archived: false, order: 11, createdAt: ts, emails: [],
-      farmStats: { crop: 'Cocoa Beans & Rubber', area: '2.5 Acres', trees: '220', age: '3 Years' }
-    };
-    const pJewelry = {
-      id: uid(), name: 'Jewelleries', description: 'My Precious Items', color: '#eab308', avatar: '', spaceType: 'jewelry', iconEmoji: '💎',
-      pinHash: '', archived: false, order: 12, createdAt: ts, emails: []
-    };
-    AppState.vault.profiles.push(pLadang, pLadang2, pJewelry);
-    AppState.vault.entries.push(
-      {
-        id: uid(), profileId: pLadang.id, name: 'Oil Palm Harvest (FFB)', categoryId: 'cat_ladang',
-        icon: { type: 'emoji', value: '🌴' }, description: '1,450 kg • Oil Palm',
-        tags: ['oil palm', 'harvest'], favorite: true, pinned: false, deletedAt: null,
-        createdAt: ts, updatedAt: ts, accessedAt: ts, attachments: [],
-        fields: [
-          { id: uid(), label: 'Crop Type', type: 'Text', value: 'Oil Palm', sensitive: false },
-          { id: uid(), label: 'Purchase Date', type: 'Date', value: '2025-11-18', sensitive: false },
-          { id: uid(), label: 'Yield / Qty', type: 'Text', value: '1,450 kg', sensitive: false },
-          { id: uid(), label: 'Harvest / Income (RM)', type: 'Number', value: '1160', sensitive: false }
-        ],
-        history: []
-      },
-      {
-        id: uid(), profileId: pLadang.id, name: 'PowerGro NPK Fertilizer', categoryId: 'cat_ladang',
-        icon: { type: 'emoji', value: '🌿' }, description: 'RM 125 • Oil Palm Care',
-        tags: ['fertilizer', 'oil palm'], favorite: false, pinned: false, deletedAt: null,
-        createdAt: ts, updatedAt: ts, accessedAt: ts, attachments: [],
-        fields: [
-          { id: uid(), label: 'Crop Type', type: 'Text', value: 'Oil Palm', sensitive: false },
-          { id: uid(), label: 'Purchase Date', type: 'Date', value: '2025-10-12', sensitive: false },
-          { id: uid(), label: 'Yield / Qty', type: 'Text', value: '50 kg bag', sensitive: false },
-          { id: uid(), label: 'Expense (RM)', type: 'Number', value: '125', sensitive: false },
-          { id: uid(), label: 'Fertilizer Schedule', type: 'Checklist', value: JSON.stringify([
-            { id: uid(), text: 'Apply NPK fertilizer', done: true },
-            { id: uid(), text: 'Inspect for pests', done: true },
-            { id: uid(), text: 'Prune old fronds', done: false },
-            { id: uid(), text: 'Clear drainage ditches', done: false }
-          ]), sensitive: false }
-        ],
-        history: []
-      },
-      {
-        id: uid(), profileId: pLadang2.id, name: 'Cocoa Beans Harvest', categoryId: 'cat_ladang',
-        icon: { type: 'emoji', value: '🍫' }, description: '320 kg • Dried Cocoa Beans',
-        tags: ['cocoa beans', 'harvest'], favorite: true, pinned: false, deletedAt: null,
-        createdAt: ts, updatedAt: ts, accessedAt: ts, attachments: [],
-        fields: [
-          { id: uid(), label: 'Crop Type', type: 'Text', value: 'Cocoa Beans', sensitive: false },
-          { id: uid(), label: 'Purchase Date', type: 'Date', value: '2025-11-25', sensitive: false },
-          { id: uid(), label: 'Yield / Qty', type: 'Text', value: '320 kg dried', sensitive: false },
-          { id: uid(), label: 'Harvest / Income (RM)', type: 'Number', value: '3840', sensitive: false }
-        ],
-        history: []
-      },
-      {
-        id: uid(), profileId: pLadang2.id, name: 'Rubber Latex Collection', categoryId: 'cat_ladang',
-        icon: { type: 'emoji', value: '🌳' }, description: '480 kg • Natural Rubber',
-        tags: ['rubber', 'harvest'], favorite: false, pinned: false, deletedAt: null,
-        createdAt: ts, updatedAt: ts, accessedAt: ts, attachments: [],
-        fields: [
-          { id: uid(), label: 'Crop Type', type: 'Text', value: 'Rubber', sensitive: false },
-          { id: uid(), label: 'Purchase Date', type: 'Date', value: '2025-11-28', sensitive: false },
-          { id: uid(), label: 'Yield / Qty', type: 'Text', value: '480 kg cup lump', sensitive: false },
-          { id: uid(), label: 'Harvest / Income (RM)', type: 'Number', value: '1680', sensitive: false }
-        ],
-        history: []
-      },
-      {
-        id: uid(), profileId: pJewelry.id, name: '1 Dinar', categoryId: 'cat_jewelry',
-        icon: { type: 'emoji', value: '🪙' }, description: '4.25 g • 999.9 Gold',
-        tags: ['gold'], favorite: true, pinned: false, deletedAt: null,
-        createdAt: ts, updatedAt: ts, accessedAt: ts, attachments: [],
-        fields: [
-          { id: uid(), label: 'Item Name / Type', type: 'Text', value: 'Gold', sensitive: false },
-          { id: uid(), label: 'Purchase Date', type: 'Date', value: '2025-08-20', sensitive: false },
-          { id: uid(), label: 'Purchase Price (RM)', type: 'Number', value: '1850', sensitive: false },
-          { id: uid(), label: 'Purity / Weight (g)', type: 'Text', value: '4.25 g • 999.9', sensitive: false },
-          { id: uid(), label: 'Store / Jeweller', type: 'Text', value: 'Gold Shop KL', sensitive: false },
-          { id: uid(), label: 'Notes', type: 'Multiline Text', value: 'Good quality gold.', sensitive: false }
-        ],
-        history: []
-      },
-      {
-        id: uid(), profileId: pJewelry.id, name: '10 Dinar', categoryId: 'cat_jewelry',
-        icon: { type: 'emoji', value: '🥇' }, description: '42.5 g • 999.9 Gold',
-        tags: ['gold'], favorite: false, pinned: false, deletedAt: null,
-        createdAt: ts, updatedAt: ts, accessedAt: ts, attachments: [],
-        fields: [
-          { id: uid(), label: 'Item Name / Type', type: 'Text', value: 'Gold', sensitive: false },
-          { id: uid(), label: 'Purchase Date', type: 'Date', value: '2025-09-10', sensitive: false },
-          { id: uid(), label: 'Purchase Price (RM)', type: 'Number', value: '18200', sensitive: false },
-          { id: uid(), label: 'Purity / Weight (g)', type: 'Text', value: '42.5 g • 999.9', sensitive: false },
-          { id: uid(), label: 'Store / Jeweller', type: 'Text', value: 'Public Gold', sensitive: false }
-        ],
-        history: []
-      },
-      {
-        id: uid(), profileId: pJewelry.id, name: 'Silver Bullion 10 oz', categoryId: 'cat_jewelry',
-        icon: { type: 'emoji', value: '🥈' }, description: '311.03 g • 999 Silver',
-        tags: ['silver'], favorite: false, pinned: false, deletedAt: null,
-        createdAt: ts, updatedAt: ts, accessedAt: ts, attachments: [],
-        fields: [
-          { id: uid(), label: 'Item Name / Type', type: 'Text', value: 'Silver', sensitive: false },
-          { id: uid(), label: 'Purchase Date', type: 'Date', value: '2025-10-02', sensitive: false },
-          { id: uid(), label: 'Purchase Price (RM)', type: 'Number', value: '1450', sensitive: false },
-          { id: uid(), label: 'Purity / Weight (g)', type: 'Text', value: '311.03 g • 999 Silver', sensitive: false },
-          { id: uid(), label: 'Store / Jeweller', type: 'Text', value: 'Public Gold', sensitive: false }
-        ],
-        history: []
-      }
-    );
-    AppState.vault.assetMarket = { goldUsdOz: 3808.60, silverUsdOz: 46.07, usdMyr: 4.1604 };
-    AppState.vault.assetShoppingList = [
-      { id: uid(), name: 'Beras Basmathi 10kg', qty: 1, unit: 'pack', price: 42.00, store: 'NSK', note: 'Faiza / Jasmine', bought: false },
-      { id: uid(), name: 'Cooking Oil 5kg', qty: 1, unit: 'btl', price: 31.50, store: 'NSK', note: 'Buruh / Knife', bought: false },
-      { id: uid(), name: 'Fresh Milk (2L)', qty: 2, unit: 'btl', price: 14.90, store: '99 Speedmart', note: 'Farm Fresh', bought: false },
-      { id: uid(), name: 'Gardenia Bread', qty: 1, unit: 'loaf', price: 4.50, store: '99 Speedmart', note: 'Wholemeal', bought: false },
-      { id: uid(), name: 'Coffee Beans', qty: 1, unit: 'pack', price: 38.00, store: 'Shopee', note: 'Arabica roast', bought: false },
-      { id: uid(), name: 'Eggs (30 pcs)', qty: 1, unit: 'tray', price: 16.50, store: 'NSK', note: 'Grade A', bought: true }
-    ];
-  }
-
-  // =========================================================================
-  // 8. AUTHENTICATION & LOCK / SETUP SCREENS
+  // 1. AUTHENTICATION & LOCK / SETUP SCREENS
   // =========================================================================
   function renderAuthScreen() {
     const app = document.getElementById('app');
@@ -1538,7 +342,7 @@
   }
 
   // =========================================================================
-  // 9. HOME SCREEN — PROFILE MANAGEMENT
+  // 2. HOME SCREEN — PROFILE MANAGEMENT
   // =========================================================================
   function formatRelTime(iso) {
     const diffMs = Date.now() - new Date(iso).getTime();
@@ -2104,7 +908,7 @@
   }
 
   // =========================================================================
-  // 10. INDIVIDUAL USER VAULT SCREEN
+  // 3. INDIVIDUAL USER VAULT SCREEN
   // =========================================================================
   function getProfileEntries(profileId, includeTrash = false) {
     return AppState.vault.entries.filter(e => e.profileId === profileId && (includeTrash ? !!e.deletedAt : !e.deletedAt));
@@ -2551,7 +1355,7 @@
   }
 
   // =========================================================================
-  // 10B. QUICK VIEW SCREEN
+  // 3A. QUICK VIEW SCREEN
   // =========================================================================
   function renderQuickViewScreen() {
     const app = document.getElementById('app');
@@ -2810,7 +1614,7 @@
   }
 
   // =========================================================================
-  // 11. CATEGORIES VIEW & MANAGEMENT
+  // 4. CATEGORIES VIEW & MANAGEMENT
   // =========================================================================
   function renderEmailsView(profile) {
     const emails = getProfileEmails(profile.id);
@@ -3109,7 +1913,7 @@
   }
 
   // =========================================================================
-  // 12. PASSWORD HEALTH DASHBOARD & TRASH VIEW
+  // 5. PASSWORD HEALTH DASHBOARD & TRASH VIEW
   // =========================================================================
   function renderPasswordHealthView(entries) {
     const pwMap = new Map();
@@ -3286,7 +2090,7 @@
   }
 
   // =========================================================================
-  // 13. OPENABLE / EXPANDABLE ENTRY DETAIL SCREEN (Section 5 & 13)
+  // 6. ENTRY DETAIL & HISTORY
   // =========================================================================
   function renderEntryDetailScreen() {
     const app = document.getElementById('app');
@@ -3567,7 +2371,7 @@
   }
 
   // =========================================================================
-  // 14. ENTRY CREATION, TEMPLATES & CUSTOM FIELDS EDITOR (Sections 4, 6, 8)
+  // 7. ENTRY CREATION, TEMPLATES & CUSTOM FIELDS EDITOR
   // =========================================================================
   function openAddEntryMenu() {
     openModal(`
@@ -4324,7 +3128,7 @@
   }
 
   // =========================================================================
-  // 15. PASSWORD GENERATOR MODAL (Section 11)
+  // 8. PASSWORD GENERATOR
   // =========================================================================
   function openPasswordGeneratorModal(onUseCallback = null) {
     const opts = { length: 16, upper: true, lower: true, numbers: true, symbols: true, exclude: '' };
@@ -4376,7 +3180,7 @@
   }
 
   // =========================================================================
-  // 16. GLOBAL SEARCH SCREEN (Section 9)
+  // 9. GLOBAL SEARCH
   // =========================================================================
   function renderGlobalSearchScreen() {
     const app = document.getElementById('app');
@@ -4443,7 +3247,7 @@
   }
 
   // =========================================================================
-  // 17. SETTINGS & GOOGLE DRIVE CLOUD BACKUP (Section 15 & 16)
+  // 10. SETTINGS & CLOUD BACKUP
   // =========================================================================
   function renderSettingsScreen() {
     const app = document.getElementById('app');
@@ -4767,7 +3571,7 @@
   }
 
   // =========================================================================
-  // 18. IMPORT & EXPORT SCREEN (Section 17)
+  // 11. IMPORT & EXPORT
   // =========================================================================
   function renderImportExportScreen() {
     const app = document.getElementById('app');
@@ -4967,7 +3771,7 @@
   }
 
   // =========================================================================
-  // 19. MAIN RENDER DISPATCHER & BOOTSTRAP
+  // 12. SCREEN DISPATCHER & BOOTSTRAP
   // =========================================================================
   function renderBottomNavBar(activeTab = 'home') {
     const alertsCount = getExpiryAlerts(AppState.vault.entries.filter(e => !e.deletedAt)).length;

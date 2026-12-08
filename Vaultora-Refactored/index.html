@@ -35,7 +35,12 @@ tailwind.config = {
   <div id="modal-root" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/70 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto"></div>
   <div id="toast-root" class="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-[60] flex flex-col gap-2 items-center pointer-events-none w-full max-w-sm px-4"></div>
 
-  <!-- App code is loaded after the DOM mount points are available. -->
+  <!-- Load core services before the app that consumes them. -->
+  <script src="./js/core.js"></script>
+  <script src="./js/config.js"></script>
+  <script src="./js/state.js"></script>
+  <script src="./js/sample-data.js"></script>
+  <script src="./js/ui.js"></script>
   <script src="./js/app.js"></script>
 </body>
 </html>
