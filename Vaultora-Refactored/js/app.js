@@ -938,6 +938,118 @@
     throw new Error('Logo not found on internet');
   }
 
+  function safeCommonsImageUrl(value) {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && ['upload.wikimedia.org', 'thumb.wikimedia.org'].includes(url.hostname)
+        ? url.href
+        : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function safeCommonsPageUrl(value) {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && url.hostname === 'commons.wikimedia.org'
+        ? url.href
+        : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function plainTextFromHtml(value) {
+    const doc = new DOMParser().parseFromString(String(value || ''), 'text/html');
+    return (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+
+  async function searchCommonsVehicleLogos(query) {
+    const cleanQuery = query.replace(/["<>]/g, '').trim().slice(0, 100);
+    if (!cleanQuery) throw new Error('Enter a vehicle brand first.');
+
+    const params = new URLSearchParams({
+      action: 'query',
+      generator: 'search',
+      gsrsearch: `intitle:"${cleanQuery} logo"`,
+      gsrnamespace: '6',
+      gsrlimit: '10',
+      prop: 'imageinfo',
+      iiprop: 'url|extmetadata',
+      iiurlwidth: '256',
+      format: 'json',
+      origin: '*'
+    });
+    const response = await fetch(`https://commons.wikimedia.org/w/api.php?${params}`);
+    if (!response.ok) throw new Error('Wikimedia Commons search failed.');
+
+    const payload = await response.json();
+    if (payload.error) throw new Error('Wikimedia Commons search failed.');
+
+    const brandToken = cleanQuery.toLowerCase().split(/\s+/)[0].replace(/[^a-z0-9]/g, '');
+    const pages = Object.values(payload.query?.pages || {});
+    pages.sort((a, b) => {
+      const titleA = String(a.title || '').replace(/^File:/, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const titleB = String(b.title || '').replace(/^File:/, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const scoreA = titleA.startsWith(`${brandToken}logo`) ? 0 : 1;
+      const scoreB = titleB.startsWith(`${brandToken}logo`) ? 0 : 1;
+      return scoreA - scoreB || a.index - b.index;
+    });
+
+    return pages
+      .map(page => {
+        const info = page.imageinfo?.[0];
+        const metadata = info?.extmetadata || {};
+        const thumbnailUrl = safeCommonsImageUrl(info?.thumburl || info?.url || '');
+        const sourceUrl = safeCommonsPageUrl(info?.descriptionurl || '');
+        if (!thumbnailUrl || !sourceUrl) return null;
+        return {
+          title: plainTextFromHtml(page.title.replace(/^File:/, '')),
+          thumbnailUrl,
+          sourceUrl,
+          license: plainTextFromHtml(metadata.LicenseShortName?.value || metadata.UsageTerms?.value || 'License details unavailable'),
+          author: plainTextFromHtml(metadata.Artist?.value || '')
+        };
+      })
+      .filter(Boolean);
+  }
+
+  function loadCommonsLogoAsDataUrl(url) {
+    const safeUrl = safeCommonsImageUrl(url);
+    if (!safeUrl) return Promise.reject(new Error('Invalid Wikimedia image URL.'));
+
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      const timeout = setTimeout(() => reject(new Error('Wikimedia image request timed out.')), 10000);
+      image.crossOrigin = 'anonymous';
+      image.onload = () => {
+        clearTimeout(timeout);
+        if (!image.naturalWidth || !image.naturalHeight) return reject(new Error('Invalid image.'));
+        try {
+          const size = 128;
+          const scale = Math.min(size / image.naturalWidth, size / image.naturalHeight);
+          const width = Math.round(image.naturalWidth * scale);
+          const height = Math.round(image.naturalHeight * scale);
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const context = canvas.getContext('2d');
+          if (!context) return reject(new Error('Unable to prepare image.'));
+          context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
+          resolve(canvas.toDataURL('image/png'));
+        } catch {
+          reject(new Error('Unable to save this image locally.'));
+        }
+      };
+      image.onerror = () => {
+        clearTimeout(timeout);
+        reject(new Error('Unable to load Wikimedia image.'));
+      };
+      image.src = safeUrl;
+    });
+  }
+
   function renderPlaceholderArt(kind, label = '') {
     if (kind === 'ladang') {
       return `<svg viewBox="0 0 400 160" class="w-full h-full object-cover" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
@@ -4197,7 +4309,7 @@
         syncDraftFromDOM();
         openIconPickerModal(
           (newIcon) => { draftIcon = newIcon; renderEditor(); },
-          { query: draftName, urlHint: draftFields.find(f => f.type === 'URL' && f.value)?.value || '' },
+          { query: draftName, categoryId: draftCat, urlHint: draftFields.find(f => f.type === 'URL' && f.value)?.value || '' },
           () => renderEditor()
         );
       };
@@ -4249,6 +4361,7 @@
 
   function openIconPickerModal(onSelect, ctx = {}, onCancel = null) {
     const emojis = ['🔐', '💳', '🏦', '🏛️', '📱', '📧', '🌐', '🪪', '💼', '🛒', '🎮', '📶', '🔑', '❤️', '⭐', '🛡️'];
+    const searchPlaceholder = ctx.categoryId === 'cat_vehicles' ? 'e.g. Toyota Vios, Honda City' : 'e.g. BSN, Maybank, Grab';
     let pickerInternetFailed = false;
     openModal(`
       <div class="flex items-center justify-between mb-3">
@@ -4259,7 +4372,7 @@
         <div class="p-3 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 space-y-2">
           <p class="text-xs font-semibold text-slate-500">Logo Search or Device Gallery</p>
           <div class="flex gap-2">
-            <input id="pick-logo-query" type="text" value="${esc(ctx.query || '')}" placeholder="e.g. BSN, Maybank, Grab"
+            <input id="pick-logo-query" type="text" value="${esc(ctx.query || '')}" placeholder="${esc(searchPlaceholder)}"
               class="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700 text-xs" />
             <button type="button" id="pick-find-net" class="px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold transition">Find On Internet</button>
           </div>
@@ -4316,7 +4429,10 @@
     netBtn.onclick = async () => {
       if (pickerInternetFailed) return;
       const q = qInput.value.trim();
-      if (!q && !ctx.urlHint) return showToast('Enter a bank or app name first.', 'warn');
+      if (!q && !ctx.urlHint) {
+        const subject = ctx.categoryId === 'cat_vehicles' ? 'vehicle name' : 'bank or app name';
+        return showToast(`Enter a ${subject} first.`, 'warn');
+      }
       netBtn.disabled = true;
       netBtn.textContent = 'Searching...';
       try {
@@ -5906,6 +6022,136 @@
     }
   }
 
+  function openVehicleLogoSearchModal(vehicle) {
+    const makeField = (vehicle.fields || []).find(f => /brand|make|manufacturer/i.test(f.label || ''))?.value || '';
+    const quickFill = matchVehicleQuickFill(vehicle.name);
+    const defaultQuery = String(makeField || quickFill?.brand || vehicle.name || '').trim();
+    let searchResults = [];
+    let searchSequence = 0;
+
+    openModal(`
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="text-lg font-bold">Find Vehicle Logo</h2>
+        <button type="button" id="veh-logo-close" class="text-xs text-slate-400 font-semibold">Close</button>
+      </div>
+      <p class="text-xs text-slate-400 mb-3">Search Wikimedia Commons by brand, then choose a logo. The selected image is saved inside your vault.</p>
+      <form id="veh-logo-search-form" class="flex gap-2 mb-2">
+        <input id="veh-logo-query" type="text" value="${esc(defaultQuery)}" maxlength="100" placeholder="e.g. Toyota"
+          class="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm" />
+        <button id="veh-logo-search" type="submit" class="px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold">Find On Internet</button>
+      </form>
+      <p class="text-[11px] text-slate-400 mb-3">Review the source and license shown for each result before using it.</p>
+      <p id="veh-logo-status" class="text-xs text-slate-400 mb-2">Enter a vehicle brand to search.</p>
+      <div id="veh-logo-results" class="space-y-2 max-h-[55vh] overflow-y-auto"></div>
+    `);
+
+    document.getElementById('veh-logo-close').onclick = closeModal;
+    const form = document.getElementById('veh-logo-search-form');
+    const input = document.getElementById('veh-logo-query');
+    const searchButton = document.getElementById('veh-logo-search');
+    const status = document.getElementById('veh-logo-status');
+    const resultsContainer = document.getElementById('veh-logo-results');
+
+    const renderResults = (results) => {
+      resultsContainer.innerHTML = results.map((result, index) => `
+        <article class="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-surface-900 p-2.5">
+          <div class="flex items-center gap-3">
+            <img src="${esc(result.thumbnailUrl)}" alt="${esc(result.title)}" class="w-16 h-16 shrink-0 rounded-lg bg-white object-contain border border-slate-200 dark:border-slate-700" />
+            <div class="min-w-0 flex-1">
+              <p class="text-xs font-semibold truncate" title="${esc(result.title)}">${esc(result.title)}</p>
+              <p class="text-[10px] text-slate-400 mt-1">License: ${esc(result.license)}</p>
+              ${result.author ? `<p class="text-[10px] text-slate-400 mt-0.5 truncate">Credit: ${esc(result.author)}</p>` : ''}
+              <a href="${esc(result.sourceUrl)}" target="_blank" rel="noopener noreferrer" class="inline-block text-[10px] text-blue-400 underline mt-1">View source and license</a>
+            </div>
+            <button type="button" data-vehicle-logo-select="${index}" class="shrink-0 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold">Use</button>
+          </div>
+        </article>
+      `).join('');
+
+      resultsContainer.querySelectorAll('[data-vehicle-logo-select]').forEach(button => {
+        button.onclick = async () => {
+          const result = results[Number(button.dataset.vehicleLogoSelect)];
+          if (!result) return;
+          button.disabled = true;
+          button.textContent = 'Saving...';
+
+          let imageData;
+          try {
+            imageData = await loadCommonsLogoAsDataUrl(result.thumbnailUrl);
+          } catch {
+            button.disabled = false;
+            button.textContent = 'Use';
+            showToast('Could not load this image. Try another result.', 'error');
+            return;
+          }
+
+          const previousIcon = vehicle.icon;
+          const previousUpdatedAt = vehicle.updatedAt;
+          vehicle.icon = {
+            type: 'image',
+            value: imageData,
+            attribution: {
+              title: result.title,
+              sourceUrl: result.sourceUrl,
+              license: result.license,
+              author: result.author
+            }
+          };
+          vehicle.updatedAt = nowISO();
+          try {
+            await saveVault();
+          } catch {
+            vehicle.icon = previousIcon;
+            vehicle.updatedAt = previousUpdatedAt;
+            button.disabled = false;
+            button.textContent = 'Use';
+            showToast('Could not save the vehicle logo. Please try again.', 'error');
+            return;
+          }
+
+          closeModal();
+          showToast('Vehicle logo saved.', 'success');
+          render();
+        };
+      });
+    };
+
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const query = input.value.trim();
+      if (!query) {
+        status.textContent = 'Enter a vehicle brand first.';
+        return;
+      }
+
+      const requestId = ++searchSequence;
+      searchResults = [];
+      resultsContainer.innerHTML = '';
+      searchButton.disabled = true;
+      searchButton.textContent = 'Searching...';
+      status.textContent = 'Searching Wikimedia Commons...';
+      try {
+        searchResults = await searchCommonsVehicleLogos(query);
+        if (requestId !== searchSequence) return;
+        if (searchResults.length === 0) {
+          status.textContent = `No logo results found for "${query}". Try searching for the make only.`;
+          return;
+        }
+        status.textContent = `${searchResults.length} results for "${query}".`;
+        renderResults(searchResults);
+      } catch {
+        if (requestId === searchSequence) {
+          status.textContent = 'Search failed. Check your internet connection and try again.';
+        }
+      } finally {
+        if (requestId === searchSequence) {
+          searchButton.disabled = false;
+          searchButton.textContent = 'Find On Internet';
+        }
+      }
+    };
+  }
+
   function renderVehiclesGalleryScreen() {
     const app = document.getElementById('app');
     const profile = AppState.vault.profiles.find(p => p.id === AppState.activeProfileId);
@@ -5955,6 +6201,8 @@
           const plate = (selected.fields || []).find(f => f.label.toLowerCase().includes('plate'))?.value || '—';
           const rtExp = (selected.fields || []).find(f => f.label.toLowerCase().includes('road tax'))?.value || '—';
           const insExp = (selected.fields || []).find(f => f.label.toLowerCase().includes('insurance'))?.value || '—';
+          const attribution = selected.icon?.attribution;
+          const attributionUrl = safeCommonsPageUrl(attribution?.sourceUrl || '');
           return `
             <div class="rounded-3xl overflow-hidden bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 shadow-xl">
               <div class="h-40 overflow-hidden relative">
@@ -5963,9 +6211,14 @@
               </div>
               <div class="p-4 space-y-2.5">
                 <div class="flex items-center justify-between">
-                  <h2 class="text-lg font-bold">${esc(selected.name)}</h2>
-                  <button id="veh-open-detail" class="text-xs font-semibold text-indigo-400">View Full Details ›</button>
+                  <div class="flex items-center gap-2 min-w-0">
+                    ${renderEntryIcon(selected.icon, 'w-9 h-9', 'text-xs')}
+                    <h2 class="text-lg font-bold truncate">${esc(selected.name)}</h2>
+                  </div>
+                  <button id="veh-find-logo" class="shrink-0 px-2.5 py-1.5 rounded-lg bg-indigo-600/15 text-indigo-400 hover:bg-indigo-600/25 text-[11px] font-semibold">Find Logo</button>
                 </div>
+                <button id="veh-open-detail" class="text-xs font-semibold text-indigo-400">View Full Details ›</button>
+                ${attributionUrl ? `<a href="${esc(attributionUrl)}" target="_blank" rel="noopener noreferrer" class="block text-[10px] text-slate-400 underline">Logo: Wikimedia Commons · ${esc(attribution.license || 'view license')}</a>` : ''}
                 <div class="space-y-1.5 text-xs">
                   <div class="flex justify-between"><span class="text-slate-400">Registration No</span><span class="font-semibold">${esc(plate)}</span></div>
                   <div class="flex justify-between"><span class="text-slate-400">Road Tax Expiry</span><span class="font-semibold">${esc(rtExp)}</span></div>
@@ -5995,6 +6248,10 @@
     });
     const od = document.getElementById('veh-open-detail');
     if (od && selected) od.onclick = () => { AppState.activeEntryId = selected.id; AppState.screen = 'entry_detail'; render(); };
+    const findLogoButton = document.getElementById('veh-find-logo');
+    if (findLogoButton && selected) {
+      findLogoButton.onclick = () => openVehicleLogoSearchModal(selected);
+    }
   }
 
   function renderExpensesScreen() {

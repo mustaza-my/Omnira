@@ -1,4 +1,4 @@
-# Vaultora — Refactored Project
+# Vaultora Web — Refactored Project
 
 This is a structural refactor of the supplied Vaultora HTML app. Existing feature logic, screen renderers, encryption routines, and vault data structures have been retained.
 
@@ -23,6 +23,10 @@ Vaultora-Refactored/
 2. Open `index.html` in a modern browser.
 3. Internet access is currently required for the Tailwind CDN and Google Fonts import.
 4. For more reliable browser storage and Web Crypto behaviour, serve the folder from `localhost` or a secure HTTPS origin.
+
+## Vehicle logos
+
+From the Vehicles view, choose **Find Logo** to search Wikimedia Commons by vehicle make, preview results, and inspect each source and license before applying it. The selected thumbnail is stored with the encrypted vault entry along with its attribution details.
 
 ## Maintenance conventions
 

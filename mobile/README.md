@@ -1,6 +1,6 @@
 # Vaultora Android starter
 
-This React Native app is an Android-focused, local-only starter. The existing browser prototype remains in `../Vaultora-Refactored` and can still be used on Windows for quick UI debugging. This is not a React Native Windows desktop app.
+Vaultora Android is an Android-focused, local-only React Native starter. **Vaultora Web** remains in `../Vaultora-Refactored` and can still be used on Windows for quick UI debugging. This is not a React Native Windows desktop app.
 
 ## Build a debug APK on Windows
 
