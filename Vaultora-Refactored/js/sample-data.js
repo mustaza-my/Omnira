@@ -18,73 +18,118 @@
     }
 
     function generateDevRandomUsers(maxCount = 5) {
-      const count = Math.max(2, Math.min(5, Math.floor(Math.random() * 4) + 2)); // 2 to 5 users
-      const pool = [
-        { name: 'Mustaza', desc: 'Personal Vault', color: '#6366f1', avatar: makeDevAvatarDataUrl('#312e81', '#6366f1', 'M'), plate: 'VBN 1234', car: 'Toyota', ic: '900101-05-7621', phone: '012-345 6789', email: 'mustaza@email.com' },
-        { name: 'Aiman Hakim', desc: 'Work & Vehicles', color: '#10b981', avatar: '', plate: 'JQR 4412', car: 'Honda', ic: '930415-01-3321', phone: '013-982 1140', email: 'aiman.h@email.com' },
-        { name: 'Siti Nur', desc: 'Family & Bills', color: '#ec4899', avatar: makeDevAvatarDataUrl('#831843', '#ec4899', 'SN'), plate: 'WXY 9012', car: 'Saga', ic: '881120-14-5582', phone: '019-221 8890', email: 'sitinur@email.com' },
-        { name: 'Farah Nadia', desc: 'Travel & Cards', color: '#f59e0b', avatar: '', plate: 'VCD 5678', car: 'Bezza', ic: '950708-10-4190', phone: '017-664 3021', email: 'farah.n@email.com' },
-        { name: 'Haziq Zaki', desc: 'Dev & Gaming', color: '#06b6d4', avatar: makeDevAvatarDataUrl('#164e63', '#06b6d4', 'HZ'), plate: 'BPL 8831', car: 'Perodua', ic: '970219-08-6013', phone: '011-552 7734', email: 'haziq.dev@email.com' }
+      const max = Math.max(1, Math.min(5, Math.floor(Number(maxCount)) || 5));
+      const min = Math.min(2, max);
+      const count = min + Math.floor(Math.random() * (max - min + 1));
+      const vehicleOptions = [
+        { car: 'Toyota Vios', icon: 'toyota', year: '2022' },
+        { car: 'Honda City', icon: 'honda', year: '2021' },
+        { car: 'Proton Saga', icon: 'proton', year: '2023' },
+        { car: 'Perodua Bezza', icon: 'perodua', year: '2020' }
       ];
-      const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, count);
-      const ts = nowISO();
-      AppState.vault.profiles = [];
-      AppState.vault.entries = [];
+      const pool = [
+        { name: 'Alex Morgan', desc: 'Work & Personal', color: '#6366f1', initials: 'AM', vehicle: 0 },
+        { name: 'Jordan Lee', desc: 'Travel & Accounts', color: '#10b981', initials: 'JL', vehicle: 1 },
+        { name: 'Casey Rivera', desc: 'Family & Household', color: '#ec4899', initials: 'CR', vehicle: 2 },
+        { name: 'Riley Patel', desc: 'Projects & Vehicles', color: '#f59e0b', initials: 'RP', vehicle: 3 },
+        { name: 'Sam Taylor', desc: 'Personal & Gaming', color: '#06b6d4', initials: 'ST', vehicle: 1 },
+        { name: 'Avery Kim', desc: 'Work & Travel', color: '#8b5cf6', initials: 'AK', vehicle: 0 },
+        { name: 'Jamie Chen', desc: 'Home & Utilities', color: '#14b8a6', initials: 'JC', vehicle: 2 },
+        { name: 'Taylor Quinn', desc: 'Everyday Accounts', color: '#f97316', initials: 'TQ', vehicle: 3 }
+      ];
+      const existingNames = new Set(AppState.vault.profiles.map(profile => String(profile.name || '').trim().toLowerCase()));
+      const shuffled = [...pool];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      }
 
-      shuffled.forEach((u, idx) => {
-        const pid = uid();
-        const baseUser = u.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-        AppState.vault.profiles.push({
-          id: pid, name: u.name, description: u.desc, color: u.color, avatar: u.avatar,
-          pinHash: '', archived: false, order: idx, createdAt: ts,
-          emails: [
-            { id: uid(), provider: 'Gmail', address: `${baseUser}@gmail.com`, isPrimary: true, notes: 'Main personal email' },
-            { id: uid(), provider: 'Yahoo', address: `${baseUser}@yahoo.com`, isPrimary: false, notes: 'Secondary email' },
-            { id: uid(), provider: 'Outlook', address: `${baseUser}@outlook.com`, isPrimary: false, notes: 'Work & billing' }
-          ]
+      const selected = [];
+      shuffled.forEach(person => {
+        if (selected.length >= count || existingNames.has(person.name.toLowerCase())) return;
+        selected.push(person);
+        existingNames.add(person.name.toLowerCase());
+      });
+
+      let fallbackNumber = 1;
+      while (selected.length < count) {
+        const name = `Demo User ${String(fallbackNumber).padStart(2, '0')}`;
+        const fallbackIndex = fallbackNumber - 1;
+        fallbackNumber++;
+        if (existingNames.has(name.toLowerCase())) continue;
+        selected.push({
+          name,
+          desc: 'Synthetic Demo Profile',
+          color: ['#0ea5e9', '#84cc16', '#d946ef', '#eab308'][fallbackIndex % 4],
+          initials: `D${String(fallbackNumber - 1).slice(-1)}`,
+          vehicle: fallbackIndex % vehicleOptions.length
         });
-        AppState.vault.entries.push(
+        existingNames.add(name.toLowerCase());
+      }
+
+      const ts = nowISO();
+      const baseProfileCount = AppState.vault.profiles.length;
+      const nextOrder = AppState.vault.profiles.reduce((maxOrder, profile) => Math.max(maxOrder, Number(profile.order) || 0), -1) + 1;
+
+      selected.forEach((person, idx) => {
+        const pid = uid();
+        const demoNumber = String(baseProfileCount + idx + 1).padStart(3, '0');
+        const slug = person.name.toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '');
+        const email = `${slug}@example.com`;
+        const vehicle = vehicleOptions[person.vehicle];
+        const avatar = makeDevAvatarDataUrl(person.color, '#0f172a', person.initials);
+        const profile = {
+          id: pid, name: person.name, description: person.desc, color: person.color, avatar,
+          spaceType: 'user', pinHash: '', archived: false, order: nextOrder + idx, createdAt: ts,
+          emails: [
+            { id: uid(), provider: 'Example', address: email, isPrimary: true, notes: 'Synthetic demo address' },
+            { id: uid(), provider: 'Example', address: `work.${slug}@example.com`, isPrimary: false, notes: 'Synthetic demo address' }
+          ]
+        };
+        const entries = [
           {
-            id: uid(), profileId: pid, name: 'Identity Card', categoryId: 'cat_personal',
-            icon: { type: 'svg', value: 'user' }, description: 'MyKad & Contact',
-            tags: ['identity'], favorite: true, pinned: false, deletedAt: null,
+            id: uid(), profileId: pid, name: 'Demo Identity', categoryId: 'cat_personal',
+            icon: { type: 'svg', value: 'user' }, description: 'Synthetic profile details',
+            tags: ['demo', 'identity'], favorite: true, pinned: false, deletedAt: null,
             createdAt: ts, updatedAt: ts, accessedAt: ts,
             fields: [
-              { id: uid(), label: 'Full Name (As Per IC)', type: 'Text', value: u.name.toUpperCase(), sensitive: false },
-              { id: uid(), label: 'IC Number', type: 'Account Number', value: u.ic, sensitive: true },
-              { id: uid(), label: 'Phone Number', type: 'Phone', value: u.phone, sensitive: false },
-              { id: uid(), label: 'No. Gaji', type: 'Custom', value: `GJ-${10400 + idx * 37}`, sensitive: false },
-              { id: uid(), label: 'No. Daftar Kelahiran', type: 'Custom', value: `DK-${88210 + idx * 19}`, sensitive: false },
-              { id: uid(), label: 'Email (Primary)', type: 'Email', value: `${baseUser}@gmail.com`, sensitive: false }
+              { id: uid(), label: 'Name', type: 'Text', value: person.name, sensitive: false },
+              { id: uid(), label: 'Reference ID', type: 'Text', value: `DEMO-ID-${demoNumber}`, sensitive: false },
+              { id: uid(), label: 'Phone', type: 'Phone', value: `000-000-${String(1000 + baseProfileCount + idx).slice(-4)}`, sensitive: false },
+              { id: uid(), label: 'Email', type: 'Email', value: email, sensitive: false }
             ],
             history: []
           },
           {
-            id: uid(), profileId: pid, name: u.car, categoryId: 'cat_vehicles',
-            icon: { type: 'app', value: u.car.toLowerCase() === 'saga' ? 'proton' : u.car.toLowerCase() === 'bezza' ? 'perodua' : 'toyota' },
-            description: `${u.car} Vehicle`, tags: ['vehicle'], favorite: false, pinned: false, deletedAt: null,
+            id: uid(), profileId: pid, name: vehicle.car, categoryId: 'cat_vehicles',
+            icon: { type: 'app', value: vehicle.icon }, description: 'Synthetic demo vehicle',
+            tags: ['demo', 'vehicle'], favorite: false, pinned: false, deletedAt: null,
             createdAt: ts, updatedAt: ts, accessedAt: ts,
             fields: [
-              { id: uid(), label: 'Make / Model', type: 'Text', value: u.car, sensitive: false },
-              { id: uid(), label: 'Plate Number', type: 'Text', value: u.plate, sensitive: false },
-              { id: uid(), label: 'Year', type: 'Number', value: String(2019 + idx), sensitive: false },
-              { id: uid(), label: 'Road Tax Expiry', type: 'Date', value: new Date(Date.now() + (12 + idx * 25) * 86400000).toISOString().slice(0, 10), sensitive: false }
+              { id: uid(), label: 'Make / Model', type: 'Text', value: vehicle.car, sensitive: false },
+              { id: uid(), label: 'Registration', type: 'Text', value: `DEMO-${demoNumber}`, sensitive: false },
+              { id: uid(), label: 'Year', type: 'Number', value: vehicle.year, sensitive: false }
             ],
             history: []
           },
           {
-            id: uid(), profileId: pid, name: 'myBSN', categoryId: 'cat_cards',
-            icon: { type: 'app', value: 'bsn' }, description: 'Debit Card',
-            tags: ['banking'], favorite: true, pinned: false, deletedAt: null,
+            id: uid(), profileId: pid, name: 'Demo Account', categoryId: 'cat_banks',
+            icon: { type: 'svg', value: 'key' }, description: 'Fake credentials for UI testing only',
+            tags: ['demo', 'account'], favorite: false, pinned: false, deletedAt: null,
             createdAt: ts, updatedAt: ts, accessedAt: ts,
             fields: [
-              { id: uid(), label: 'Number', type: 'Account Number', value: `42819000${1000 + idx * 111}`, sensitive: true },
-              { id: uid(), label: 'PIN', type: 'PIN', value: `${102030 + idx}`, sensitive: true }
+              { id: uid(), label: 'Username', type: 'Text', value: `demo.user${demoNumber}`, sensitive: false },
+              { id: uid(), label: 'Password', type: 'Password', value: `DEMO-ONLY-NOT-A-REAL-SECRET-${demoNumber}`, sensitive: true }
             ],
             history: []
           }
-        );
+        ];
+
+        AppState.vault.profiles.push(profile);
+        AppState.vault.entries.push(...entries);
       });
+
+      return selected.length;
     }
 
     function loadSampleDataIntoVault() {

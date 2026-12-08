@@ -546,7 +546,7 @@
         ${AppState.meta?.devMode ? `
           <div class="text-center pt-1">
             <button id="btn-dev-rand-users" class="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-400 border border-amber-500/30 text-xs font-semibold">
-              Randomize Dev Users (Max 5)
+              Add Demo Users (2-5)
             </button>
           </div>
         ` : ''}
@@ -603,9 +603,9 @@
     if (newP) newP.onclick = () => openProfileModal(null);
     const devRandBtn = document.getElementById('btn-dev-rand-users');
     if (devRandBtn) devRandBtn.onclick = async () => {
-      generateDevRandomUsers(5);
+      const addedCount = generateDevRandomUsers(5);
       await saveVault();
-      showToast(`Generated ${AppState.vault.profiles.length} random dev profiles.`, 'success');
+      showToast(`Added ${addedCount} demo profiles. Existing vault data was kept.`, 'success');
       render();
     };
     document.querySelectorAll('[data-home-recent]').forEach(el => {

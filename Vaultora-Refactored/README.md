@@ -38,6 +38,7 @@ Vaultora-Refactored/
 - Keep reusable static defaults and catalogs in `js/config.js`; load it before `js/app.js`.
 - Keep session state and vault save/auto-lock coordination in `js/state.js`; the UI is injected from the app.
 - Keep generated demo records in `js/sample-data.js`; it receives state and ID/time helpers from the app.
+- Dev Mode's **Add Demo Users** action appends synthetic profiles and fake sample credentials; it does not replace existing vault data or create sign-in accounts.
 - Keep shared DOM, modal, image, and clipboard helpers in `js/ui.js`.
 - Keep screen and feature behavior in `js/app.js`, grouped by the section headings.
 - Add new reusable helpers before screen renderers; keep screen-specific DOM wiring with its renderer.
