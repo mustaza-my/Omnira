@@ -33,10 +33,11 @@ export default function App() {
         </View>
 
         <View style={styles.heading}>
-          <Text style={styles.eyebrow}>PRIVATE BY DESIGN</Text>
-          <Text style={styles.title}>Your passwords,{"\n"}securely organised.</Text>
+          <Text style={styles.eyebrow}>VAULTORA ANDROID</Text>
+          <Text style={styles.title}>Everyday life,{"\n"}organised.</Text>
           <Text style={styles.subtitle}>
-            A local-only home for the credentials you need to keep safe.
+            An early app shell. The organizer and vault features are not enabled
+            on Android yet.
           </Text>
         </View>
 

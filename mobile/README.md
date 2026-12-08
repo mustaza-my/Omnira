@@ -1,6 +1,10 @@
 # Vaultora Android starter
 
-Vaultora Android is an Android-focused, local-only React Native starter. **Vaultora Web** remains in `../Vaultora-Refactored` and can still be used on Windows for quick UI debugging. This is not a React Native Windows desktop app.
+**Everything. Organised. Secured.**
+
+Vaultora is a personal information organizer designed to keep important digital and everyday records together in one place. The web prototype organizes logins, bank accounts, cards, identity details, vehicle records, subscriptions, and Wi-Fi information, with support for separate profiles such as personal and family.
+
+**Vaultora Android** is an early, local-only React Native shell—not the web prototype's feature set. It does not yet create a vault or store credentials. **Vaultora Web** remains in `../Vaultora-Refactored` and can still be used on Windows for quick UI debugging. This is not a React Native Windows desktop app.
 
 ## Build a debug APK on Windows
 

@@ -185,15 +185,15 @@
     function renderPlaceholderArt(kind, label = '') {
       if (kind === 'ladang') {
         return `<svg viewBox="0 0 400 160" class="w-full h-full object-cover" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
-          <defs><linearGradient id="lg_bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#064e3b"/><stop offset="55%" stop-color="#065f46"/><stop offset="100%" stop-color="#0f172a"/></linearGradient></defs>
+          <defs><linearGradient id="lg_bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#164e63"/><stop offset="55%" stop-color="#14532d"/><stop offset="100%" stop-color="#0f172a"/></linearGradient></defs>
           <rect width="400" height="160" fill="url(#lg_bg)"/>
-          <circle cx="320" cy="42" r="26" fill="#fbbf24" opacity="0.25"/>
-          <path d="M0 120 Q90 85 190 112 T400 105 L400 160 L0 160 Z" fill="#047857" opacity="0.6"/>
-          <path d="M0 135 Q130 108 260 132 T400 128 L400 160 L0 160 Z" fill="#064e3b"/>
-          <g stroke="#34d399" stroke-width="3" fill="none" stroke-linecap="round" opacity="0.75">
-            <path d="M85 130 Q88 95 92 70"/><path d="M92 70 Q68 58 55 72"/><path d="M92 70 Q75 50 95 45"/><path d="M92 70 Q112 52 125 68"/><path d="M92 70 Q114 68 122 84"/>
-            <path d="M180 132 Q182 102 184 82"/><path d="M184 82 Q164 72 155 84"/><path d="M184 82 Q176 64 192 62"/><path d="M184 82 Q204 70 212 85"/>
-          </g>
+          <circle cx="323" cy="35" r="22" fill="#fde68a" opacity="0.24"/>
+          <path d="M0 122 Q90 94 190 118 T400 108 L400 160 L0 160Z" fill="#0f766e" opacity="0.55"/>
+          <path d="M0 137 Q120 112 250 137 T400 126 L400 160 L0 160Z" fill="#064e3b" opacity="0.8"/>
+          <path d="M145 91 200 48l55 43v49h-110V91Z" fill="#e2e8f0" opacity="0.92"/>
+          <path d="m135 94 65-51 65 51" fill="none" stroke="#bae6fd" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M185 140v-33h30v33M158 99h18v18h-18zm66 0h18v18h-18z" fill="#0f172a" opacity="0.75"/>
+          <text x="200" y="154" text-anchor="middle" fill="#ecfeff" font-size="10" font-family="sans-serif" opacity="0.8">${esc(label || 'Property')}</text>
         </svg>`;
       }
       if (kind === 'vehicle') {

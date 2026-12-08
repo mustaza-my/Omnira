@@ -5,7 +5,7 @@
  *   js/core.js            Cryptography and encrypted browser persistence
  *   js/config.js          Static app data, icons, categories, and templates
  *   js/state.js           Runtime state, vault persistence, and auto-lock
- *   js/sample-data.js     Optional sample-vault content and demo profiles
+ *   js/sample-data.js     Fictional, test-safe Dev Mode sample-vault content
  *   js/ui.js              Shared rendering, modal, clipboard, and image helpers
  *   js/app.js             Feature screens and bootstrap
  *
@@ -22,6 +22,7 @@
   'use strict';
 
   const { CryptoEngine, Storage } = window.VaultoraCore;
+  let introCompletedThisSession = false;
 
   const {
     HERO_BG_IMG,
@@ -69,6 +70,7 @@
   // =========================================================================
   function renderAuthScreen() {
     const app = document.getElementById('app');
+    if (!AppState.meta && !hasSeenIntro()) return renderIntroScreen();
     const isSetup = !AppState.meta;
 
     if (isSetup) {
@@ -205,6 +207,52 @@
       return;
     }
 
+    function hasSeenIntro() {
+      if (introCompletedThisSession) return true;
+      try { return localStorage.getItem('vaultora_intro_seen') === '1'; }
+      catch { return false; }
+    }
+
+    function completeIntro() {
+      introCompletedThisSession = true;
+      try { localStorage.setItem('vaultora_intro_seen', '1'); }
+      catch (error) { console.warn('Could not save the Vaultora intro preference.', error); }
+      renderAuthScreen();
+    }
+
+    function renderIntroScreen() {
+      const app = document.getElementById('app');
+      app.innerHTML = `
+        <main class="intro-screen relative flex-1 flex items-center justify-center p-5 overflow-hidden">
+          <div class="intro-glow absolute -top-20 -right-20 w-72 h-72 rounded-full bg-emerald-400/20 blur-3xl pointer-events-none"></div>
+          <div class="intro-glow intro-glow-delay absolute -bottom-24 -left-20 w-80 h-80 rounded-full bg-indigo-400/15 blur-3xl pointer-events-none"></div>
+          <section class="intro-card relative z-10 w-full max-w-lg p-7 sm:p-9 rounded-[2rem] bg-white/90 dark:bg-surface-800/90 border border-slate-200 dark:border-white/10 shadow-2xl backdrop-blur-xl">
+            <div class="flex items-center justify-center">
+              <img src="${VAULTORA_LOGO_IMG}" alt="Vaultora" class="w-16 h-16 rounded-2xl object-cover shadow-lg shadow-emerald-500/20 border border-emerald-500/30" />
+            </div>
+            <p class="mt-6 text-center text-xs font-bold uppercase tracking-[0.2em] text-emerald-600 dark:text-emerald-400">Welcome to Vaultora</p>
+            <h1 class="mt-2 text-center text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white">Everything.<br /><span class="text-emerald-500">Organised.</span> Secured.</h1>
+            <p class="mt-4 text-center text-sm leading-6 text-slate-600 dark:text-slate-300">A calmer place for the details that make up everyday life: your accounts, important documents, property, belongings, and plans.</p>
+            <div class="mt-7 grid gap-3">
+              <div class="intro-feature flex items-center gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/70 dark:border-white/5">
+                <span class="w-10 h-10 rounded-xl bg-indigo-500/10 text-indigo-500 flex items-center justify-center">${iconSvg('grid', 'w-5 h-5')}</span>
+                <span><strong class="block text-sm">Keep life together</strong><span class="text-xs text-slate-500">Simple spaces for people, land, and things.</span></span>
+              </div>
+              <div class="intro-feature flex items-center gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/70 dark:border-white/5">
+                <span class="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center">${iconSvg('shield', 'w-5 h-5')}</span>
+                <span><strong class="block text-sm">Private by design</strong><span class="text-xs text-slate-500">Vault data is encrypted before it is saved.</span></span>
+              </div>
+            </div>
+            <p class="mt-5 text-[11px] leading-5 text-slate-500 text-center">Your master password cannot be recovered. Keep it safe and make a backup when your vault is set up.</p>
+            <button id="intro-start" class="intro-cta mt-6 w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold shadow-lg shadow-emerald-600/25">Get started <span aria-hidden="true">→</span></button>
+            <button id="intro-skip" class="mt-3 w-full py-2 text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200">Skip introduction</button>
+          </section>
+        </main>
+      `;
+      document.getElementById('intro-start').onclick = completeIntro;
+      document.getElementById('intro-skip').onclick = completeIntro;
+    }
+
     const now = Date.now();
     const lockedOut = AppState.meta.lockoutUntil && now < AppState.meta.lockoutUntil;
     const waitSecs = lockedOut ? Math.ceil((AppState.meta.lockoutUntil - now) / 1000) : 0;
@@ -299,7 +347,10 @@
         AppState.masterKey = key;
         AppState.vault = decVault;
         AppState.unlocked = true;
+        ensureDefaultCategoriesAndTemplates();
+        await saveVault();
         AppState.viewMode = decVault.settings?.viewMode || 'list';
+        AppState.sortBy = decVault.settings?.sortBy || 'name_asc';
         AppState.screen = 'home';
         applyTheme();
         runAutoTrashCleanup();
@@ -317,8 +368,9 @@
       const encVault = await Storage.get('vault_enc');
       AppState.masterKey = key;
       AppState.vault = encVault ? await CryptoEngine.decryptJSON(encVault, key) : createEmptyVault();
-      ensureDefaultCategoriesAndTemplates();
       AppState.unlocked = true;
+      ensureDefaultCategoriesAndTemplates();
+      await saveVault();
       AppState.screen = 'home';
       applyTheme();
       resetAutoLock();
@@ -362,163 +414,103 @@
     const jewelryList = activeAll.filter(p => p.spaceType === 'jewelry');
     const allEntries = AppState.vault.entries.filter(e => !e.deletedAt);
     const recent = [...allEntries].sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)).slice(0, 4);
+    const landRecordCount = ladangList.reduce((total, profile) => total + getProfileEntries(profile.id).length, 0);
+    const assetRecordCount = jewelryList.reduce((total, profile) => total + getProfileEntries(profile.id).length, 0);
 
-    // Compute quick totals for Bento Hero
-    const mkt = AppState.vault.assetMarket || { goldUsdOz: 3808.60, silverUsdOz: 46.07, usdMyr: 4.1604 };
-    const fx = Number(mkt.usdMyr) || 4.1604;
-    const GRAMS_OZ = 31.1034768;
-    const goldMyrG = (mkt.goldUsdOz / GRAMS_OZ) * fx;
-    const silverMyrG = (mkt.silverUsdOz / GRAMS_OZ) * fx;
-    let totalAssetVal = 0;
-    let totalAssetCost = 0;
-    jewelryList.forEach(jp => {
-      getProfileEntries(jp.id, false).forEach(e => {
-        const metal = detectAssetMetal(e);
-        const grams = parseAssetWeightGrams(e);
-        const pf = (e.fields || []).find(f => f.label.toLowerCase().includes('price'));
-        const cost = parseFloat(String(pf?.value || '0').replace(/[^0-9.-]/g, '')) || 0;
-        totalAssetCost += cost;
-        if (grams > 0 && metal === 'Gold') totalAssetVal += grams * goldMyrG;
-        else if (grams > 0 && metal === 'Silver') totalAssetVal += grams * silverMyrG;
-        else totalAssetVal += cost;
-      });
-    });
-    const totalAssetPnl = totalAssetVal - totalAssetCost;
-    const totalAssetPnlPct = totalAssetCost > 0 ? (totalAssetPnl / totalAssetCost) * 100 : 0;
-
-    const shopList = (AppState.vault.assetShoppingList || []).map(x => ({
-      ...x,
-      qty: Number(x.qty) || 1,
-      unit: x.unit || 'pcs',
-      store: x.store || 'General',
-      price: typeof x.price === 'number' ? x.price : (Number(x.customMyr) || 0)
-    }));
-    const shopUnbought = shopList.filter(x => !x.bought);
-    const shopRemaining = shopUnbought.reduce((s, x) => s + (Number(x.price) || 0) * (Number(x.qty) || 1), 0);
-    const shopTotal = shopList.reduce((s, x) => s + (Number(x.price) || 0) * (Number(x.qty) || 1), 0);
-
+    const shopUnbought = (AppState.vault.assetShoppingList || []).filter(item => !item.bought);
     app.innerHTML = `
-      <div class="relative overflow-hidden px-4 pt-5 pb-5 border-b border-slate-200/80 dark:border-white/10">
-        <img src="${HERO_BG_IMG}" alt="" aria-hidden="true" class="absolute inset-0 w-full h-full object-cover object-center pointer-events-none select-none opacity-25 dark:opacity-55 scale-105" />
-        <div class="absolute inset-0 bg-gradient-to-b from-slate-50/70 via-slate-50/85 to-slate-50 dark:from-surface-950/35 dark:via-surface-950/75 dark:to-surface-950 pointer-events-none"></div>
+      <div class="relative overflow-hidden px-4 pt-5 pb-5 border-b border-slate-200/80 dark:border-white/10 bg-gradient-to-br from-white via-slate-50 to-emerald-50/70 dark:from-surface-950 dark:via-surface-950 dark:to-emerald-950/25">
+        <div class="absolute -top-24 right-0 w-64 h-64 rounded-full bg-emerald-400/10 dark:bg-emerald-400/10 blur-3xl pointer-events-none"></div>
         <div class="relative z-10">
         <div class="flex items-center justify-between max-w-lg mx-auto">
           <div class="flex items-center gap-2.5">
             <img src="${VAULTORA_LOGO_IMG}" alt="Vaultora Logo" class="w-9 h-9 rounded-xl object-cover shadow-lg shadow-emerald-500/25 border border-emerald-500/30 shrink-0" />
             <div>
               <h1 class="text-base font-extrabold tracking-tight text-slate-900 dark:text-white leading-none">Vaultora</h1>
-              <p class="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 mt-0.5">Personal Hub &bull; Encrypted</p>
+              <p class="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 mt-0.5">Everything. Organised. Secured.</p>
             </div>
           </div>
           <div class="flex items-center gap-1.5">
             <button id="btn-import-export" title="Import & Export" class="p-2 rounded-xl bg-white/80 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 transition">${iconSvg('download', 'w-4 h-4')}</button>
-            <button id="btn-app-settings" title="Settings" class="p-2 rounded-xl bg-white/80 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 transition">${iconSvg('settings', 'w-4 h-4')}</button>
             <button id="btn-emergency-lock" title="Lock Vault" class="p-2 rounded-xl bg-rose-500/15 text-rose-500 dark:text-rose-400 border border-rose-500/20 transition">${iconSvg('lock', 'w-4 h-4')}</button>
           </div>
         </div>
 
-        <!-- Bento Hero Summary Card (Interactive) -->
-        <div class="max-w-lg mx-auto mt-4 rounded-3xl bg-zinc-900/90 backdrop-blur-md text-white p-4 border border-white/10 shadow-xl">
-          <div class="grid grid-cols-3 gap-2 divide-x divide-white/10">
-            <button type="button" id="hero-go-assets" class="text-left hover:opacity-85 active:scale-[0.98] transition">
-              <p class="text-[10px] uppercase tracking-wider text-zinc-400 font-semibold">Assets Value</p>
-              <p class="text-base sm:text-lg font-extrabold text-amber-400 mt-0.5 tabular-nums">RM ${totalAssetVal.toLocaleString('en-US', { maximumFractionDigits: 0 })}</p>
-            </button>
-            <button type="button" id="hero-go-pnl" class="pl-3 text-left hover:opacity-85 active:scale-[0.98] transition">
-              <p class="text-[10px] uppercase tracking-wider text-zinc-400 font-semibold">Assets P/L</p>
-              <p class="text-base sm:text-lg font-extrabold ${totalAssetPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'} mt-0.5 tabular-nums">${totalAssetPnl >= 0 ? '+' : ''}${totalAssetPnlPct.toFixed(1)}%</p>
-            </button>
-            <button type="button" id="hero-go-records" class="pl-3 text-left hover:opacity-85 active:scale-[0.98] transition">
-              <p class="text-[10px] uppercase tracking-wider text-zinc-400 font-semibold">Records</p>
-              <p class="text-base sm:text-lg font-extrabold text-white mt-0.5 tabular-nums">${allEntries.length} <span class="text-xs text-zinc-400 font-normal">›</span></p>
-            </button>
+        <section class="max-w-lg mx-auto mt-5">
+          <div class="flex items-end justify-between mb-3 px-0.5">
+            <div>
+              <h2 class="text-base font-bold text-slate-900 dark:text-white">Your spaces</h2>
+              <p class="text-xs text-slate-600 dark:text-slate-400 mt-0.5">Your main sections</p>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+          <button id="tile-users" class="p-4 min-h-[82px] rounded-2xl bg-white/90 dark:bg-white/[0.06] border border-slate-200 dark:border-white/10 hover:border-indigo-400/60 hover:shadow-md flex items-center gap-3 text-left transition shadow-sm dark:shadow-none">
+            <div class="w-11 h-11 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 flex items-center justify-center shrink-0">${iconSvg('user', 'w-5 h-5')}</div>
+            <div class="min-w-0">
+              <p class="text-sm font-bold text-slate-900 dark:text-white leading-tight">Users</p>
+              <p class="text-[11px] text-slate-600 dark:text-slate-400 mt-1">${usersList.length ? `${usersList.length} users` : 'Add your first user'}</p>
+            </div>
+          </button>
+          <button id="tile-ladang" class="p-4 min-h-[82px] rounded-2xl bg-white/90 dark:bg-white/[0.06] border border-slate-200 dark:border-white/10 hover:border-emerald-400/60 hover:shadow-md flex items-center gap-3 text-left transition shadow-sm dark:shadow-none">
+            <div class="w-11 h-11 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 flex items-center justify-center shrink-0">${iconSvg('folder', 'w-5 h-5')}</div>
+            <div class="min-w-0">
+              <p class="text-sm font-bold text-slate-900 dark:text-white leading-tight">Land</p>
+              <p class="text-[11px] text-slate-600 dark:text-slate-400 mt-1">${landRecordCount ? `${landRecordCount} ${landRecordCount === 1 ? 'land title' : 'land titles'}` : ladangList.length ? 'Add your first land' : 'Set up land records'}</p>
+            </div>
+          </button>
+          <button id="tile-jewelry" class="p-4 min-h-[82px] rounded-2xl bg-white/90 dark:bg-white/[0.06] border border-slate-200 dark:border-white/10 hover:border-amber-400/60 hover:shadow-md flex items-center gap-3 text-left transition shadow-sm dark:shadow-none">
+            <div class="w-11 h-11 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-300 flex items-center justify-center shrink-0">${iconSvg('gem', 'w-5 h-5')}</div>
+            <div class="min-w-0">
+              <p class="text-sm font-bold text-slate-900 dark:text-white leading-tight">Assets</p>
+              <p class="text-[11px] text-slate-600 dark:text-slate-400 mt-1">${assetRecordCount ? `${assetRecordCount} ${assetRecordCount === 1 ? 'item' : 'items'}` : jewelryList.length ? 'Add your first item' : 'Set up your asset collection'}</p>
+            </div>
+          </button>
+          <button id="tile-more" class="p-4 min-h-[82px] rounded-2xl bg-white/70 dark:bg-white/[0.035] border border-dashed border-slate-300 dark:border-white/15 hover:border-slate-400 hover:shadow-sm flex items-center gap-3 text-left transition">
+            <div class="w-11 h-11 rounded-xl bg-slate-500/10 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">${iconSvg('grid', 'w-5 h-5')}</div>
+            <div class="min-w-0">
+              <p class="text-sm font-bold text-slate-900 dark:text-white leading-tight">All Spaces</p>
+              <p class="text-[11px] text-slate-600 dark:text-slate-400 mt-1">Browse every profile</p>
+            </div>
+          </button>
           </div>
         </div>
 
-        <!-- 2x2 Bento Space Tiles -->
-        <div class="max-w-lg mx-auto mt-3.5 grid grid-cols-2 gap-2.5">
-          <button id="tile-users" class="p-3.5 rounded-2xl bg-white dark:bg-white/[0.04] border border-slate-200 dark:border-white/10 hover:border-emerald-400/50 flex items-center gap-3 text-left transition shadow-sm dark:shadow-none">
-            <div class="w-10 h-10 rounded-xl bg-indigo-500/15 text-indigo-500 dark:text-indigo-400 flex items-center justify-center shrink-0">${iconSvg('user', 'w-5 h-5')}</div>
-            <div class="min-w-0">
-              <p class="text-sm font-bold text-slate-900 dark:text-white leading-tight">People</p>
-              <p class="text-[11px] text-slate-400">${usersList.length} profiles</p>
-            </div>
+        <!-- Secondary shortcuts -->
+        <div class="max-w-lg mx-auto mt-4">
+        <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2 px-0.5">Quick actions</p>
+        <div class="grid grid-cols-2 gap-2">
+          <button id="utool-shopping" class="min-h-[62px] p-3 rounded-2xl bg-white dark:bg-white/[0.06] hover:bg-emerald-50 dark:hover:bg-emerald-500/10 active:scale-[0.98] border border-slate-200 dark:border-white/10 text-slate-800 dark:text-slate-100 flex items-center gap-2.5 text-left transition">
+            <span class="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 flex items-center justify-center shrink-0">${iconSvg('cart', 'w-4 h-4')}</span>
+            <span class="min-w-0"><span class="block text-xs font-bold leading-tight">Shopping</span><span class="block text-[10px] text-slate-500 dark:text-slate-400 mt-1">${shopUnbought.length ? `${shopUnbought.length} items left` : 'List is clear'}</span></span>
           </button>
-          <button id="tile-ladang" class="p-3.5 rounded-2xl bg-white dark:bg-white/[0.04] border border-slate-200 dark:border-white/10 hover:border-emerald-400/50 flex items-center gap-3 text-left transition shadow-sm dark:shadow-none">
-            <div class="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">${iconSvg('leaf', 'w-5 h-5')}</div>
-            <div class="min-w-0">
-              <p class="text-sm font-bold text-slate-900 dark:text-white leading-tight">Land</p>
-              <p class="text-[11px] text-slate-400">${ladangList.length} estates</p>
-            </div>
+          <button id="utool-reminders" class="min-h-[62px] p-3 rounded-2xl bg-white dark:bg-white/[0.06] hover:bg-amber-50 dark:hover:bg-amber-500/10 active:scale-[0.98] border border-slate-200 dark:border-white/10 text-slate-800 dark:text-slate-100 flex items-center gap-2.5 text-left transition">
+            <span class="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-300 flex items-center justify-center shrink-0">${iconSvg('bell', 'w-4 h-4')}</span>
+            <span class="min-w-0"><span class="block text-xs font-bold leading-tight">Alerts</span><span class="block text-[10px] text-slate-500 dark:text-slate-400 mt-1">View reminders</span></span>
           </button>
-          <button id="tile-jewelry" class="p-3.5 rounded-2xl bg-white dark:bg-white/[0.04] border border-slate-200 dark:border-white/10 hover:border-amber-400/50 flex items-center gap-3 text-left transition shadow-sm dark:shadow-none">
-            <div class="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-500 flex items-center justify-center shrink-0">${iconSvg('gem', 'w-5 h-5')}</div>
-            <div class="min-w-0">
-              <p class="text-sm font-bold text-slate-900 dark:text-white leading-tight">Assets</p>
-              <p class="text-[11px] text-slate-400">Gold, Silver &amp; P/L</p>
-            </div>
+          <button id="utool-expenses" class="min-h-[62px] p-3 rounded-2xl bg-white dark:bg-white/[0.06] hover:bg-sky-50 dark:hover:bg-sky-500/10 active:scale-[0.98] border border-slate-200 dark:border-white/10 text-slate-800 dark:text-slate-100 flex items-center gap-2.5 text-left transition">
+            <span class="w-9 h-9 rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-300 flex items-center justify-center shrink-0">${iconSvg('wallet', 'w-4 h-4')}</span>
+            <span class="min-w-0"><span class="block text-xs font-bold leading-tight">Expenses</span><span class="block text-[10px] text-slate-500 dark:text-slate-400 mt-1">Track spending</span></span>
           </button>
-          <button id="tile-more" class="p-3.5 rounded-2xl bg-white dark:bg-white/[0.04] border border-slate-200 dark:border-white/10 hover:border-slate-400/50 flex items-center gap-3 text-left transition shadow-sm dark:shadow-none">
-            <div class="w-10 h-10 rounded-xl bg-slate-500/15 text-slate-500 dark:text-slate-300 flex items-center justify-center shrink-0">${iconSvg('grid', 'w-5 h-5')}</div>
-            <div class="min-w-0">
-              <p class="text-sm font-bold text-slate-900 dark:text-white leading-tight">All Spaces</p>
-              <p class="text-[11px] text-slate-400">${activeAll.length} total</p>
-            </div>
-          </button>
-        </div>
-
-        <!-- 4-Column Quick Tools Grid (Zero Cutoff) -->
-        <div class="grid grid-cols-4 gap-2 max-w-lg mx-auto mt-3.5">
-          <button id="utool-shopping" class="relative py-2.5 px-1.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 flex flex-col items-center gap-1 transition shadow-sm shadow-emerald-500/20">
-            ${iconSvg('cart', 'w-4 h-4')}
-            <span class="text-[11px] font-extrabold leading-none">Shop (${shopUnbought.length})</span>
-          </button>
-          <button id="utool-reminders" class="py-2.5 px-1.5 rounded-2xl bg-white dark:bg-white/[0.06] hover:bg-slate-100 dark:hover:bg-white/10 active:scale-95 border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200 flex flex-col items-center gap-1 transition">
-            ${iconSvg('bell', 'w-4 h-4 text-amber-400')}
-            <span class="text-[11px] font-semibold leading-none">Alerts</span>
-          </button>
-          <button id="utool-expenses" class="py-2.5 px-1.5 rounded-2xl bg-white dark:bg-white/[0.06] hover:bg-slate-100 dark:hover:bg-white/10 active:scale-95 border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200 flex flex-col items-center gap-1 transition">
-            ${iconSvg('wallet', 'w-4 h-4 text-sky-400')}
-            <span class="text-[11px] font-semibold leading-none">Expenses</span>
-          </button>
-          <button id="utool-checklists" class="py-2.5 px-1.5 rounded-2xl bg-white dark:bg-white/[0.06] hover:bg-slate-100 dark:hover:bg-white/10 active:scale-95 border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200 flex flex-col items-center gap-1 transition">
-            ${iconSvg('check', 'w-4 h-4 text-emerald-400')}
-            <span class="text-[11px] font-semibold leading-none">Tasks</span>
+          <button id="utool-checklists" class="min-h-[62px] p-3 rounded-2xl bg-white dark:bg-white/[0.06] hover:bg-emerald-50 dark:hover:bg-emerald-500/10 active:scale-[0.98] border border-slate-200 dark:border-white/10 text-slate-800 dark:text-slate-100 flex items-center gap-2.5 text-left transition">
+            <span class="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 flex items-center justify-center shrink-0">${iconSvg('check', 'w-4 h-4')}</span>
+            <span class="min-w-0"><span class="block text-xs font-bold leading-tight">Tasks</span><span class="block text-[10px] text-slate-500 dark:text-slate-400 mt-1">Check your lists</span></span>
           </button>
         </div>
         <button id="utool-activity" class="hidden"></button>
         </div>
+        </div>
       </div>
 
       <main class="flex-1 p-4 space-y-5 max-w-lg mx-auto w-full pb-24">
-        <!-- Compact Shopping Summary Card -->
-        <button type="button" id="btn-home-shopping" class="w-full p-3.5 rounded-2xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-white/10 hover:border-emerald-400/50 active:scale-[0.99] flex items-center justify-between gap-3 text-left transition animate-slide-up">
-          <div class="flex items-center gap-3 min-w-0">
-            <div class="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
-              ${iconSvg('cart', 'w-5 h-5')}
-            </div>
-            <div class="min-w-0">
-              <p class="text-sm font-bold text-slate-900 dark:text-white leading-tight">Shopping List</p>
-              <p class="text-xs text-slate-400 mt-0.5 truncate">${shopUnbought.length} items left &bull; <span class="text-emerald-400 font-semibold tabular-nums">RM ${shopRemaining.toFixed(2)}</span></p>
-            </div>
-          </div>
-          <span class="text-xs font-semibold text-emerald-500 shrink-0">Open ›</span>
-        </button>
-
-        <!-- Hidden compat overview triggers -->
-        <div class="hidden">
-          <div id="ov-users"></div><div id="ov-ladang"></div><div id="ov-jewelry"></div><div id="ov-records"></div><button id="btn-qv-seeall"></button>
-        </div>
-
         <!-- Recent Activity -->
         <section class="space-y-2.5">
           <div class="flex items-center justify-between">
-            <h2 class="font-bold text-sm text-slate-800 dark:text-slate-200">Recent Activity</h2>
+            <h2 class="font-bold text-sm text-slate-800 dark:text-slate-200">Recent records</h2>
             <button id="btn-global-search" class="text-xs font-semibold text-emerald-600 dark:text-emerald-400">See all →</button>
           </div>
           ${recent.length === 0 ? `
             <div class="p-6 text-center rounded-2xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-white/10 space-y-3">
-              <p class="text-xs text-slate-400">No records yet. Tap People, Land, or Assets above to start.</p>
+              <p class="text-xs text-slate-400">No records yet. Tap Users, Land, or Assets above to start.</p>
               <button id="btn-new-profile" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold">+ Create First Space</button>
             </div>
           ` : `
@@ -546,7 +538,7 @@
         ${AppState.meta?.devMode ? `
           <div class="text-center pt-1">
             <button id="btn-dev-rand-users" class="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-400 border border-amber-500/30 text-xs font-semibold">
-              Add Demo Users (2-5)
+              Add Sample Profiles (2-5)
             </button>
           </div>
         ` : ''}
@@ -556,44 +548,26 @@
 
     bindBottomNavBar();
     document.getElementById('btn-import-export').onclick = () => { AppState.screen = 'import_export'; render(); };
-    document.getElementById('btn-app-settings').onclick = () => { AppState.screen = 'settings'; render(); };
     document.getElementById('btn-emergency-lock').onclick = () => lockVault('Vault locked.');
     document.getElementById('btn-global-search').onclick = () => { AppState.screen = 'global_search'; AppState.searchQuery = ''; render(); };
-    document.getElementById('btn-qv-seeall').onclick = () => { AppState.screen = 'users_list'; render(); };
 
     const goUsers = () => { AppState.homeTab = 'user'; AppState.screen = 'users_list'; render(); };
     const goLadang = () => {
-      if (ladangList.length >= 1) { AppState.activeProfileId = ladangList[0].id; AppState.screen = 'ladang_view'; render(); }
-      else openProfileModal(null, { spaceType: 'ladang', iconEmoji: '🌴', color: '#16a34a' });
+      AppState.activeProfileId = ladangList[0]?.id || null;
+      AppState.screen = 'ladang_view';
+      render();
     };
     const goJewelry = () => {
-      if (jewelryList.length >= 1) { AppState.activeProfileId = jewelryList[0].id; AppState.screen = 'jewelry_view'; render(); }
-      else openProfileModal(null, { spaceType: 'jewelry', iconEmoji: '💎', color: '#eab308' });
+      AppState.activeProfileId = jewelryList[0]?.id || null;
+      AppState.screen = 'jewelry_view';
+      render();
     };
 
     document.getElementById('tile-users').onclick = goUsers;
-    document.getElementById('ov-users').onclick = goUsers;
     document.getElementById('tile-ladang').onclick = goLadang;
-    document.getElementById('ov-ladang').onclick = goLadang;
     document.getElementById('tile-jewelry').onclick = goJewelry;
-    document.getElementById('ov-jewelry').onclick = goJewelry;
-    document.getElementById('ov-records').onclick = () => { AppState.screen = 'global_search'; AppState.searchQuery = ''; render(); };
     document.getElementById('tile-more').onclick = () => { AppState.homeTab = 'all'; AppState.screen = 'users_list'; render(); };
     document.getElementById('utool-shopping').onclick = () => { AppState.screen = 'shopping_view'; render(); };
-    document.getElementById('btn-home-shopping').onclick = () => { AppState.screen = 'shopping_view'; render(); };
-    document.getElementById('hero-go-assets').onclick = goJewelry;
-    document.getElementById('hero-go-pnl').onclick = goJewelry;
-    document.getElementById('hero-go-records').onclick = () => { AppState.screen = 'global_search'; AppState.searchQuery = ''; render(); };
-    document.querySelectorAll('[data-home-shop-toggle]').forEach(btn => {
-      btn.onclick = async () => {
-        const item = (AppState.vault.assetShoppingList || []).find(x => x.id === btn.dataset.homeShopToggle);
-        if (item) {
-          item.bought = !item.bought;
-          await saveVault();
-          render();
-        }
-      };
-    });
     document.getElementById('utool-reminders').onclick = () => { AppState.screen = 'notifications'; render(); };
     document.getElementById('utool-expenses').onclick = () => { AppState.screen = 'expenses_view'; render(); };
     document.getElementById('utool-checklists').onclick = () => { AppState.screen = 'checklists_view'; render(); };
@@ -605,13 +579,13 @@
     if (devRandBtn) devRandBtn.onclick = async () => {
       const addedCount = generateDevRandomUsers(5);
       await saveVault();
-      showToast(`Added ${addedCount} demo profiles. Existing vault data was kept.`, 'success');
+      showToast(`Added ${addedCount} fictional sample profiles with test-safe records. Existing vault data was kept.`, 'success');
       render();
     };
     document.querySelectorAll('[data-home-recent]').forEach(el => {
       el.onclick = () => {
         const e = AppState.vault.entries.find(x => x.id === el.getAttribute('data-home-recent'));
-        if (e) { AppState.activeProfileId = e.profileId; AppState.activeEntryId = e.id; AppState.screen = 'entry_detail'; render(); }
+        if (e) openEntryDetail(e.id);
       };
     });
   }
@@ -622,25 +596,44 @@
     const profiles = AppState.vault.profiles
       .filter(p => !p.archived && (filterType === 'all' ? true : (p.spaceType || 'user') === filterType))
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-    const titleMap = { user: 'Users', ladang: 'Ladang & Plantations', jewelry: 'Jewelleries', all: 'All Spaces' };
+    const userSelectionMode = filterType === 'user' && AppState.userSelectionMode;
+    const selectedUserIds = AppState.selectedUserIds;
+    const selectedVisibleUsers = profiles.filter(profile => selectedUserIds.has(profile.id));
+    const titleMap = { user: 'Users', ladang: 'Land & Property', jewelry: 'Assets', all: 'All Spaces' };
+    const createLabelMap = { user: 'User', ladang: 'Land Space', jewelry: 'Asset Collection', other: 'Custom Space', all: 'Space' };
+    const subtitle = filterType === 'user' ? 'Personal profiles and records' : filterType === 'all' ? 'Manage your spaces' : 'Manage this section';
 
     app.innerHTML = `
       <header class="sticky top-0 z-30 bg-slate-50/95 dark:bg-surface-950/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between">
         <button id="ul-back" class="p-2 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-800">${iconSvg('back', 'w-5 h-5')}</button>
         <div class="text-center">
           <h1 class="font-bold text-base">${titleMap[filterType] || 'Users'}</h1>
-          <p class="text-[11px] text-slate-500">Manage your profiles &amp; spaces</p>
+          <p class="text-[11px] text-slate-500">${subtitle}</p>
         </div>
-        <button id="ul-add-top" class="p-2 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-800">${iconSvg('plus', 'w-5 h-5')}</button>
+        <div class="flex items-center gap-1">
+          ${filterType === 'user' ? `<button id="ul-select-toggle" class="px-2 py-1.5 rounded-lg text-[11px] font-semibold ${userSelectionMode ? 'text-indigo-500 bg-indigo-500/10' : 'text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800'}">${userSelectionMode ? 'Done' : 'Select'}</button>` : ''}
+          ${filterType === 'user' ? `<button id="ul-advanced" class="px-2 py-1.5 rounded-lg text-[11px] font-semibold text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800">Advanced</button>` : ''}
+          <button id="ul-add-top" aria-label="Create ${createLabelMap[filterType] || 'Space'}" class="p-2 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-800">${iconSvg('plus', 'w-5 h-5')}</button>
+        </div>
       </header>
 
       <main class="flex-1 p-4 space-y-3 max-w-lg mx-auto w-full pb-24">
+        ${userSelectionMode ? `
+          <div class="flex items-center justify-between gap-3 px-1 pb-1">
+            <p class="text-xs text-slate-500">${selectedVisibleUsers.length} selected</p>
+            <div class="flex items-center gap-3">
+              <button id="ul-select-all" class="text-xs font-semibold text-indigo-500">Select all</button>
+              <button id="ul-clear-selection" ${selectedVisibleUsers.length ? '' : 'disabled'} class="text-xs font-semibold text-slate-500 disabled:opacity-40">Clear</button>
+            </div>
+          </div>
+        ` : ''}
         ${profiles.map(p => {
           const cnt = AppState.vault.entries.filter(e => e.profileId === p.id && !e.deletedAt).length;
           return `
             <div class="bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-2xl p-4 flex items-center justify-between gap-3">
+              ${userSelectionMode ? `<label class="flex items-center justify-center w-7 h-10 shrink-0 cursor-pointer" aria-label="Select ${esc(p.name)} for deletion"><input type="checkbox" data-ul-select="${esc(p.id)}" ${selectedUserIds.has(p.id) ? 'checked' : ''} class="w-5 h-5 accent-indigo-500" /></label>` : ''}
               <div data-ul-open="${esc(p.id)}" class="flex items-center gap-3.5 min-w-0 flex-1 cursor-pointer">
-                ${renderProfileAvatar(p, 'w-14 h-14', 'rounded-full')}
+                ${renderProfileAvatar(p, 'w-14 h-14', 'rounded-2xl')}
                 <div class="min-w-0">
                   <h3 class="font-bold text-base truncate">${esc(p.name)}</h3>
                   <p class="text-xs text-slate-500 truncate">${esc(p.description || 'Personal Vault')}</p>
@@ -655,23 +648,172 @@
         }).join('')}
 
         <button id="ul-create-btn" class="w-full py-3.5 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 text-sm font-semibold text-slate-400 hover:border-indigo-500 hover:text-indigo-400 transition">
-          + Create New ${filterType === 'ladang' ? 'Ladang' : filterType === 'jewelry' ? 'Jewelry Vault' : 'User'}
+          + Create ${createLabelMap[filterType] || 'Space'}
         </button>
+        ${userSelectionMode ? `
+          <div class="sticky bottom-20 z-10 rounded-2xl bg-slate-900/95 dark:bg-surface-800/95 border border-slate-700 shadow-xl p-3 flex items-center justify-between gap-3 backdrop-blur">
+            <span class="text-xs text-slate-300">${selectedVisibleUsers.length} selected</span>
+            <button id="ul-delete-selected" ${selectedVisibleUsers.length ? '' : 'disabled'} class="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold disabled:opacity-40">Delete selected</button>
+          </div>
+        ` : ''}
       </main>
       ${renderBottomNavBar('home')}
     `;
 
     bindBottomNavBar();
     document.getElementById('ul-back').onclick = () => { AppState.screen = 'home'; render(); };
-    const openNew = () => openProfileModal(null, filterType !== 'all' ? { spaceType: filterType } : null);
+    const openNew = () => openProfileModal(null, filterType !== 'all' ? { spaceType: filterType, fixedSpaceType: filterType } : null);
     document.getElementById('ul-add-top').onclick = openNew;
     document.getElementById('ul-create-btn').onclick = openNew;
+    const advancedButton = document.getElementById('ul-advanced');
+    if (advancedButton) advancedButton.onclick = openUsersAdvancedMenu;
+    const selectToggle = document.getElementById('ul-select-toggle');
+    if (selectToggle) selectToggle.onclick = () => {
+      AppState.userSelectionMode = !AppState.userSelectionMode;
+      if (!AppState.userSelectionMode) AppState.selectedUserIds.clear();
+      render();
+    };
+    const selectAllButton = document.getElementById('ul-select-all');
+    if (selectAllButton) selectAllButton.onclick = () => {
+      profiles.forEach(profile => selectedUserIds.add(profile.id));
+      render();
+    };
+    const clearSelectionButton = document.getElementById('ul-clear-selection');
+    if (clearSelectionButton) clearSelectionButton.onclick = () => {
+      profiles.forEach(profile => selectedUserIds.delete(profile.id));
+      render();
+    };
+    document.querySelectorAll('[data-ul-select]').forEach(input => {
+      input.onchange = event => {
+        event.stopPropagation();
+        if (input.checked) selectedUserIds.add(input.dataset.ulSelect);
+        else selectedUserIds.delete(input.dataset.ulSelect);
+        render();
+      };
+      input.onclick = event => event.stopPropagation();
+    });
+    const deleteSelectedButton = document.getElementById('ul-delete-selected');
+    if (deleteSelectedButton) deleteSelectedButton.onclick = () => confirmDeleteSelectedUsers(selectedVisibleUsers);
     document.querySelectorAll('[data-ul-open]').forEach(el => {
       el.onclick = () => tryOpenProfile(el.getAttribute('data-ul-open'), 'quick_view');
     });
     document.querySelectorAll('[data-ul-edit]').forEach(el => {
       el.onclick = () => openProfileModal(el.getAttribute('data-ul-edit'));
     });
+  }
+
+  function openUsersAdvancedMenu() {
+    const userProfiles = AppState.vault.profiles.filter(profile => (profile.spaceType || 'user') === 'user');
+    openModal(`
+      <h2 class="text-lg font-bold mb-1">Advanced user tools</h2>
+      <p class="text-xs text-slate-500 mb-4">Manage user profiles in batches. These are vault profiles, not sign-in accounts.</p>
+      <div class="space-y-2">
+        <button id="users-bulk-create" class="w-full p-3 rounded-xl bg-indigo-600 text-white text-sm font-semibold text-left">Bulk Create Users</button>
+        <button id="users-delete-all" ${userProfiles.length ? '' : 'disabled'} class="w-full p-3 rounded-xl bg-rose-500/10 text-rose-500 border border-rose-500/20 text-sm font-semibold text-left disabled:opacity-40">Delete All Users (${userProfiles.length})</button>
+      </div>
+      <button id="users-advanced-close" class="w-full mt-3 py-2.5 rounded-xl bg-slate-200 dark:bg-slate-700 text-sm font-medium">Cancel</button>
+    `);
+    document.getElementById('users-bulk-create').onclick = openBulkCreateUsersModal;
+    document.getElementById('users-delete-all').onclick = confirmDeleteAllUsers;
+    document.getElementById('users-advanced-close').onclick = closeModal;
+  }
+
+  function openBulkCreateUsersModal() {
+    openModal(`
+      <h2 class="text-lg font-bold mb-1">Bulk Create Users</h2>
+      <p class="text-xs text-slate-500 mb-4">Add up to 50 blank user profiles. Enter one name per line; no sample credentials or records are created.</p>
+      <form id="bulk-users-form" class="space-y-3">
+        <textarea id="bulk-users-names" required rows="6" placeholder="Alex Morgan&#10;Jordan Lee&#10;Casey Rivera"
+          class="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm resize-y"></textarea>
+        <div class="flex gap-2">
+          <button type="button" id="bulk-users-cancel" class="flex-1 py-2.5 rounded-xl bg-slate-200 dark:bg-slate-700 text-sm font-medium">Cancel</button>
+          <button type="submit" class="flex-1 py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-semibold">Create Users</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('bulk-users-cancel').onclick = closeModal;
+    document.getElementById('bulk-users-form').onsubmit = async event => {
+      event.preventDefault();
+      const submittedNames = document.getElementById('bulk-users-names').value
+        .split(/\r?\n/)
+        .map(name => name.trim())
+        .filter(Boolean);
+      if (!submittedNames.length) return showToast('Enter at least one user name.', 'error');
+      if (submittedNames.some(name => name.length > 80)) return showToast('Each name must be 80 characters or fewer.', 'error');
+
+      const uniqueNames = [];
+      const seenNames = new Set();
+      submittedNames.forEach(name => {
+        const key = name.toLowerCase();
+        if (!seenNames.has(key)) {
+          seenNames.add(key);
+          uniqueNames.push(name);
+        }
+      });
+      if (uniqueNames.length > 50) return showToast('Create up to 50 users at a time.', 'error');
+
+      const existingNames = new Set(AppState.vault.profiles
+        .filter(profile => (profile.spaceType || 'user') === 'user')
+        .map(profile => String(profile.name || '').trim().toLowerCase()));
+      const namesToCreate = uniqueNames.filter(name => !existingNames.has(name.toLowerCase()));
+      if (!namesToCreate.length) return showToast('Those user names already exist.', 'info');
+
+      const colors = ['#6366f1', '#10b981', '#ec4899', '#f59e0b', '#06b6d4', '#8b5cf6'];
+      const nextOrder = AppState.vault.profiles.reduce((maxOrder, profile) => Math.max(maxOrder, Number(profile.order) || 0), -1) + 1;
+      const createdAt = nowISO();
+      const newProfiles = namesToCreate.map((name, index) => ({
+        id: uid(), name, description: '', color: colors[index % colors.length], avatar: '', spaceType: 'user',
+        iconEmoji: '', pinHash: '', archived: false, order: nextOrder + index, createdAt, emails: []
+      }));
+      AppState.vault.profiles.push(...newProfiles);
+      await saveVault();
+      closeModal();
+      const skipped = submittedNames.length - newProfiles.length;
+      showToast(`Created ${newProfiles.length} user${newProfiles.length === 1 ? '' : 's'}${skipped ? `; skipped ${skipped} duplicate name${skipped === 1 ? '' : 's'}` : ''}.`, 'success');
+      render();
+    };
+  }
+
+  function confirmDeleteAllUsers() {
+    const userProfiles = AppState.vault.profiles.filter(profile => (profile.spaceType || 'user') === 'user');
+    if (!userProfiles.length) return showToast('There are no users to delete.', 'info');
+    confirmDeleteUserProfiles(userProfiles, 'Delete All Users?', 'Delete All Users');
+  }
+
+  function confirmDeleteSelectedUsers(userProfiles) {
+    if (!userProfiles.length) return showToast('Select at least one user to delete.', 'info');
+    confirmDeleteUserProfiles(userProfiles, 'Delete Selected Users?', 'Delete Selected Users');
+  }
+
+  function confirmDeleteUserProfiles(userProfiles, title, actionLabel) {
+    const userIds = new Set(userProfiles.map(profile => profile.id));
+    const userEntries = AppState.vault.entries.filter(entry => userIds.has(entry.profileId));
+    openModal(`
+      <h2 class="text-lg font-bold text-rose-500 mb-2">${esc(title)}</h2>
+      <p class="text-sm text-slate-600 dark:text-slate-300 mb-4">
+        This permanently deletes <strong>${userProfiles.length}</strong> user ${userProfiles.length === 1 ? 'profile' : 'profiles'} and their <strong>${userEntries.length}</strong> records, including Trash. Land and Assets spaces will not be affected.
+      </p>
+      <div class="flex gap-2">
+        <button id="delete-users-cancel" class="flex-1 py-2.5 rounded-xl bg-slate-200 dark:bg-slate-700 font-medium text-sm">Cancel</button>
+        <button id="delete-users-confirm" class="flex-1 py-2.5 rounded-xl bg-rose-600 text-white font-semibold text-sm">${esc(actionLabel)}</button>
+      </div>
+    `);
+    document.getElementById('delete-users-cancel').onclick = closeModal;
+    document.getElementById('delete-users-confirm').onclick = async () => {
+      const userIdsToDelete = new Set(userProfiles.map(profile => profile.id));
+      const deletedEntryIds = new Set(userEntries.map(entry => entry.id));
+      AppState.vault.profiles = AppState.vault.profiles.filter(profile => !userIdsToDelete.has(profile.id));
+      AppState.vault.entries = AppState.vault.entries.filter(entry => !userIdsToDelete.has(entry.profileId));
+      userIdsToDelete.forEach(id => AppState.selectedUserIds.delete(id));
+      if (userIdsToDelete.has(AppState.activeProfileId)) AppState.activeProfileId = null;
+      if (deletedEntryIds.has(AppState.activeEntryId)) AppState.activeEntryId = null;
+      await saveVault();
+      closeModal();
+      AppState.userSelectionMode = false;
+      AppState.selectedUserIds.clear();
+      showToast(`Deleted ${userProfiles.length} user ${userProfiles.length === 1 ? 'profile' : 'profiles'} and their records.`, 'success');
+      render();
+    };
   }
 
   function openAboutModal() {
@@ -682,22 +824,21 @@
             ${iconSvg('shield', 'w-6 h-6')}
           </div>
           <div>
-            <h2 class="text-lg font-bold">Vaultora</h2>
+            <h2 class="text-lg font-bold">Vaultora Web</h2>
             <p class="text-xs font-semibold text-indigo-400">Everything. Organised. Secured.</p>
           </div>
         </div>
 
         <div class="p-3.5 rounded-2xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 space-y-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-          <p>Vaultora is an all-in-one personal management and information organisation platform designed to help you manage your life, assets, properties, projects and important records in one centralised place.</p>
-          <p>Unlike traditional apps limited to one purpose, Vaultora uses a flexible modular system—create your own sections, customise icons, upload photos &amp; receipts, create checklists, track purchases and set reminders.</p>
+          <p>Vaultora is a personal information organizer designed to keep important digital and everyday records together in one place. The web prototype organizes items like logins, bank accounts, cards, identity details, vehicle records, subscriptions, and Wi-Fi information, with support for separate profiles such as personal and family. Less searching through scattered notes and apps—more confidence that important information is organized and protected.</p>
         </div>
 
         <div class="space-y-2 text-xs">
           <p class="font-bold uppercase tracking-wider text-slate-400 text-[11px]">Your Digital World, Organised</p>
           <ul class="space-y-1.5 text-slate-600 dark:text-slate-300">
             <li>• <strong>Users:</strong> Personal profiles, identity information, vehicles, accounts and documents.</li>
-            <li>• <strong>Ladang:</strong> Oil palm plantations, rubber estates, expenses, fertiliser records, harvests and maintenance tasks.</li>
-            <li>• <strong>Jewelleries &amp; Assets:</strong> Gold, silver, watches and valuables with weight, purchase price, photos and receipts.</li>
+            <li>• <strong>Land &amp; Property:</strong> Keep property details, documents, maintenance and land records together.</li>
+            <li>• <strong>Assets:</strong> Organise belongings, valuables, photos, receipts and notes in a simple list.</li>
             <li>• <strong>Vehicles:</strong> Vehicle photos, registration details, insurance, maintenance and ownership records.</li>
             <li>• <strong>Custom Modules:</strong> Create any section you need with your own icon, categories and fields.</li>
           </ul>
@@ -716,7 +857,7 @@
           </div>
         ` : ''}
 
-        <p class="text-center text-[11px] font-semibold text-slate-400">Vaultora — Everything. Organised. Secured.</p>
+        <p class="text-center text-[11px] font-semibold text-slate-400">Vaultora Web — Everything. Organised. Secured.</p>
         <button id="about-close" class="w-full py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-semibold">Got It</button>
       </div>
     `);
@@ -770,57 +911,76 @@
     const initSpaceType = draftOverride?.spaceType !== undefined ? draftOverride.spaceType : (p?.spaceType || 'user');
     const initEmoji = draftOverride?.iconEmoji !== undefined ? draftOverride.iconEmoji : (p?.iconEmoji || '');
     const initPin = draftOverride?.pin !== undefined ? draftOverride.pin : '';
+    const fixedSpaceType = draftOverride?.fixedSpaceType || (p ? (p.spaceType || 'user') : null);
+    const sectionSpace = fixedSpaceType === 'ladang' || fixedSpaceType === 'jewelry';
+    const spaceLabels = { user: 'User', ladang: 'Land Space', jewelry: 'Asset Collection', other: 'Custom Space' };
+    const modalTitle = p
+      ? `Edit ${spaceLabels[fixedSpaceType] || 'Space'}`
+      : fixedSpaceType ? `Create ${spaceLabels[fixedSpaceType] || 'Space'}` : 'Create Space';
+    const namePlaceholder = fixedSpaceType === 'ladang'
+      ? 'e.g., Family Home, Rental Property'
+      : fixedSpaceType === 'jewelry'
+        ? 'e.g., Home Assets, Valuables'
+        : fixedSpaceType === 'user' ? 'e.g., Your name, Family' : 'e.g., Mustaza, Family Home';
+    const descriptionPlaceholder = fixedSpaceType === 'ladang'
+      ? 'e.g., Property, land, or plot'
+      : fixedSpaceType === 'jewelry' ? 'e.g., Valuables and household items' : 'e.g., Personal Vault';
 
     openModal(`
-      <h2 class="text-lg font-bold mb-4">${p ? 'Edit Profile' : 'Create Profile'}</h2>
+      <h2 class="text-lg font-bold mb-4">${esc(modalTitle)}</h2>
       <form id="profile-form" class="space-y-4">
         <div class="flex items-center gap-4">
           <div id="prof-avatar-preview">${renderProfileAvatar({ name: initName || 'U', avatar: avatarData, color: initColor }, 'w-16 h-16')}</div>
           <div class="flex-1 space-y-1.5">
             <label class="inline-block px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-xs font-semibold cursor-pointer hover:bg-slate-200">
-              Upload Picture (JPG/PNG/WebP)
+              ${sectionSpace ? 'Upload cover picture' : 'Upload picture'}
               <input id="prof-avatar-file" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" />
             </label>
             ${avatarData ? `<button type="button" id="prof-avatar-clear" class="ml-2 text-xs text-rose-500">Remove</button>` : ''}
-            <p class="text-[11px] text-slate-400">Auto-resized &amp; encrypted locally</p>
+            <p class="text-[11px] text-slate-400">JPG, PNG, or WebP</p>
+            <p class="text-[11px] text-slate-400">Auto-resized and encrypted locally</p>
           </div>
         </div>
-        <div class="grid grid-cols-2 gap-2.5">
-          <div>
-            <label class="block text-xs font-semibold text-slate-500 mb-1">Type</label>
-            <select id="prof-space-type" class="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm">
-              <option value="user" ${initSpaceType === 'user' ? 'selected' : ''}>User</option>
-              <option value="ladang" ${initSpaceType === 'ladang' ? 'selected' : ''}>Ladang / Plantation</option>
-              <option value="jewelry" ${initSpaceType === 'jewelry' ? 'selected' : ''}>Jewelries / Gold</option>
-              <option value="other" ${initSpaceType === 'other' ? 'selected' : ''}>More / Custom</option>
-            </select>
+        ${fixedSpaceType ? '' : `
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-xs font-semibold text-slate-500 mb-1">Space Type</label>
+              <select id="prof-space-type" class="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm">
+                <option value="user" ${initSpaceType === 'user' ? 'selected' : ''}>User</option>
+                <option value="ladang" ${initSpaceType === 'ladang' ? 'selected' : ''}>Land / Property</option>
+                <option value="jewelry" ${initSpaceType === 'jewelry' ? 'selected' : ''}>Assets &amp; Valuables</option>
+                <option value="other" ${initSpaceType === 'other' ? 'selected' : ''}>Custom Space</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-500 mb-1">Custom Emoji (optional)</label>
+              <input id="prof-emoji" type="text" value="${esc(initEmoji)}" placeholder="e.g., 🏠 🏢 🌳"
+                class="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm" />
+            </div>
           </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-500 mb-1">Custom Emoji (optional)</label>
-            <input id="prof-emoji" type="text" value="${esc(initEmoji)}" placeholder="e.g., 🌴 🌳 🏠"
-              class="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm" />
-          </div>
-        </div>
+        `}
         <div>
-          <label class="block text-xs font-semibold text-slate-500 mb-1">Display Name *</label>
-          <input id="prof-name" type="text" required value="${esc(initName)}" placeholder="e.g., Mustaza, Palm Oil Estate, Cocoa Plot"
+          <label class="block text-xs font-semibold text-slate-500 mb-1">${sectionSpace ? 'Name' : 'Display Name'} *</label>
+          <input id="prof-name" type="text" required value="${esc(initName)}" placeholder="${esc(namePlaceholder)}"
             class="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700" />
         </div>
         <div>
           <label class="block text-xs font-semibold text-slate-500 mb-1">Description (optional)</label>
-          <input id="prof-desc" type="text" value="${esc(initDesc)}" placeholder="e.g., Personal Vault"
+          <input id="prof-desc" type="text" value="${esc(initDesc)}" placeholder="${esc(descriptionPlaceholder)}"
             class="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700" />
         </div>
-        <div class="grid grid-cols-2 gap-3">
+        <div class="${fixedSpaceType === 'ladang' || fixedSpaceType === 'jewelry' ? '' : 'grid grid-cols-2 gap-3'}">
           <div>
-            <label class="block text-xs font-semibold text-slate-500 mb-1">Profile Color</label>
+            <label class="block text-xs font-semibold text-slate-500 mb-1">${sectionSpace ? 'Space Color' : 'Profile Color'}</label>
             <input id="prof-color" type="color" value="${esc(initColor)}" class="w-full h-10 rounded-xl cursor-pointer bg-transparent border-0" />
           </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-500 mb-1">Optional Profile PIN</label>
-            <input id="prof-pin" type="password" inputmode="numeric" value="${esc(initPin)}" placeholder="${p?.pinHash ? 'Leave blank to keep' : '4–8 digits'}"
-              class="w-full px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700" />
-          </div>
+          ${sectionSpace ? '' : `
+            <div>
+              <label class="block text-xs font-semibold text-slate-500 mb-1">Optional Profile PIN</label>
+              <input id="prof-pin" type="password" inputmode="numeric" value="${esc(initPin)}" placeholder="${p?.pinHash ? 'Leave blank to keep' : '4–8 digits'}"
+                class="w-full px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700" />
+            </div>
+          `}
         </div>
         <div class="flex gap-2 pt-2">
           <button type="button" id="prof-cancel" class="flex-1 py-2.5 rounded-xl bg-slate-200 dark:bg-slate-700 font-medium text-sm">Cancel</button>
@@ -837,11 +997,12 @@
       const savedDesc = document.getElementById('prof-desc').value;
       const savedColor = document.getElementById('prof-color').value;
       const savedPin = document.getElementById('prof-pin').value;
-      const savedSpace = document.getElementById('prof-space-type').value;
-      const savedEmoji = document.getElementById('prof-emoji').value;
-      openImageCropperModal(f, 192, true, (croppedUrl) => {
-        openProfileModal(profileId, { name: savedName, description: savedDesc, color: savedColor, pin: savedPin, spaceType: savedSpace, iconEmoji: savedEmoji, avatar: croppedUrl });
-      }, () => openProfileModal(profileId, { name: savedName, description: savedDesc, color: savedColor, pin: savedPin, spaceType: savedSpace, iconEmoji: savedEmoji, avatar: avatarData }));
+      const savedSpace = document.getElementById('prof-space-type')?.value || fixedSpaceType || initSpaceType;
+      const savedEmoji = document.getElementById('prof-emoji')?.value || initEmoji;
+      const screenOnCreate = draftOverride?.screenOnCreate;
+      openImageCropperModal(f, 192, false, (croppedUrl) => {
+        openProfileModal(profileId, { name: savedName, description: savedDesc, color: savedColor, pin: savedPin, spaceType: savedSpace, fixedSpaceType, screenOnCreate, iconEmoji: savedEmoji, avatar: croppedUrl });
+      }, () => openProfileModal(profileId, { name: savedName, description: savedDesc, color: savedColor, pin: savedPin, spaceType: savedSpace, fixedSpaceType, screenOnCreate, iconEmoji: savedEmoji, avatar: avatarData }));
     };
     const clearBtn = document.getElementById('prof-avatar-clear');
     if (clearBtn) clearBtn.onclick = () => {
@@ -855,10 +1016,12 @@
       if (!name) return;
       const desc = document.getElementById('prof-desc').value.trim();
       const color = document.getElementById('prof-color').value;
-      const pin = document.getElementById('prof-pin').value.trim();
+      const pin = document.getElementById('prof-pin')?.value.trim() || '';
 
-      const spaceType = document.getElementById('prof-space-type')?.value || 'user';
-      const iconEmoji = document.getElementById('prof-emoji')?.value.trim() || (!avatarData ? (spaceType === 'ladang' ? '🌴' : spaceType === 'jewelry' ? '💎' : '') : '');
+      const spaceType = fixedSpaceType || document.getElementById('prof-space-type')?.value || initSpaceType;
+      const defaultEmoji = !avatarData ? (spaceType === 'ladang' ? '🏠' : spaceType === 'jewelry' ? '📦' : '') : '';
+      const emojiInput = document.getElementById('prof-emoji');
+      const iconEmoji = emojiInput ? (emojiInput.value.trim() || defaultEmoji) : (p?.iconEmoji || initEmoji || defaultEmoji);
       if (p) {
         p.name = name;
         p.description = desc;
@@ -874,10 +1037,14 @@
           id: newId, name, description: desc, color, avatar: avatarData, spaceType, iconEmoji,
           pinHash, archived: false, order: AppState.vault.profiles.length, createdAt: nowISO(), emails: []
         });
+        if (draftOverride?.screenOnCreate && fixedSpaceType === spaceType) {
+          AppState.activeProfileId = newId;
+          AppState.screen = draftOverride.screenOnCreate;
+        }
       }
       await saveVault();
       closeModal();
-      showToast(p ? 'Profile updated.' : 'Profile created.', 'success');
+      showToast(p ? `${spaceLabels[spaceType] || 'Space'} updated.` : `${spaceLabels[spaceType] || 'Space'} created.`, 'success');
       render();
     };
   }
@@ -1015,7 +1182,6 @@
         <div class="flex items-center gap-1.5">
           <button id="btn-vault-quickview" class="px-2.5 py-1.5 rounded-xl bg-indigo-500/15 text-indigo-400 hover:bg-indigo-500/25 text-xs font-semibold">Quick View</button>
           <button id="btn-vault-pwgen" title="Password Generator" class="p-2 rounded-xl bg-slate-200/70 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700">${iconSvg('key', 'w-5 h-5')}</button>
-          <button id="btn-vault-settings" title="Settings" class="p-2 rounded-xl bg-slate-200/70 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700">${iconSvg('settings', 'w-5 h-5')}</button>
           <button id="btn-vault-lock" title="Lock Vault" class="p-2 rounded-xl bg-rose-500/15 text-rose-500 hover:bg-rose-500/25">${iconSvg('lock', 'w-5 h-5')}</button>
         </div>
       </header>
@@ -1089,7 +1255,6 @@
     document.getElementById('btn-vault-back').onclick = () => { AppState.screen = 'home'; AppState.activeProfileId = null; render(); };
     document.getElementById('btn-vault-quickview').onclick = () => { AppState.screen = 'quick_view'; render(); };
     document.getElementById('btn-vault-lock').onclick = () => lockVault('Vault locked.');
-    document.getElementById('btn-vault-settings').onclick = () => { AppState.screen = 'settings'; render(); };
     document.getElementById('btn-vault-pwgen').onclick = () => openPasswordGeneratorModal();
     const addEntryButton = document.getElementById('btn-fab-add');
     if (addEntryButton) addEntryButton.onclick = () => openAddEntryMenu();
@@ -1111,7 +1276,12 @@
       render();
     };
     const sortSelect = document.getElementById('vault-sort');
-    if (sortSelect) sortSelect.onchange = (e) => { AppState.sortBy = e.target.value; render(); };
+    if (sortSelect) sortSelect.onchange = async (e) => {
+      AppState.sortBy = e.target.value;
+      AppState.vault.settings.sortBy = AppState.sortBy;
+      await saveVault();
+      render();
+    };
     document.querySelectorAll('[data-vmode]').forEach(btn => {
       btn.onclick = async () => {
         AppState.viewMode = btn.getAttribute('data-vmode');
@@ -1313,14 +1483,26 @@
     `;
   }
 
+  function openEntryDetail(entryId) {
+    const entry = AppState.vault.entries.find(item => item.id === entryId);
+    if (!entry) return;
+    AppState.entryReturnScreen = AppState.screen;
+    AppState.activeProfileId = entry.profileId;
+    AppState.activeEntryId = entry.id;
+    AppState.revealedFields.clear();
+    AppState.screen = 'entry_detail';
+    render();
+  }
+
+  function returnFromEntryDetail() {
+    AppState.screen = AppState.entryReturnScreen || (AppState.activeProfileId ? 'vault' : 'home');
+    AppState.entryReturnScreen = null;
+    render();
+  }
+
   function bindEntryInteractions() {
     document.querySelectorAll('[data-open-alert]').forEach(el => {
-      el.onclick = () => {
-        AppState.activeEntryId = el.getAttribute('data-open-alert');
-        AppState.revealedFields.clear();
-        AppState.screen = 'entry_detail';
-        render();
-      };
+      el.onclick = () => openEntryDetail(el.getAttribute('data-open-alert'));
     });
     document.querySelectorAll('[data-quick-copy]').forEach(btn => {
       btn.onclick = (ev) => {
@@ -1338,10 +1520,7 @@
         if (entry) {
           entry.accessedAt = nowISO();
           await saveVault();
-          AppState.activeEntryId = id;
-          AppState.revealedFields.clear();
-          AppState.screen = 'entry_detail';
-          render();
+          openEntryDetail(id);
         }
       };
     });
@@ -1386,6 +1565,7 @@
         <button id="qv-back" class="p-2 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-800">${iconSvg('back', 'w-5 h-5')}</button>
         <h1 class="font-bold text-base">Quick View</h1>
         <div class="flex items-center gap-1">
+          <button id="qv-add-entry" aria-label="Add entry" title="Add entry" class="p-2 rounded-xl bg-indigo-600 text-white hover:bg-indigo-500">${iconSvg('plus', 'w-4 h-4')}</button>
           <button id="qv-lock-top" class="p-2 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-800">${iconSvg('lock', 'w-5 h-5')}</button>
           <button id="qv-to-vault" class="px-2.5 py-1.5 rounded-xl bg-slate-200/70 dark:bg-slate-800 text-xs font-semibold">Full Vault</button>
         </div>
@@ -1395,20 +1575,20 @@
         ${profile.spaceType === 'ladang' ? `
           <div class="rounded-3xl overflow-hidden bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 shadow-lg">
             <div class="relative h-36 bg-gradient-to-br from-emerald-900 via-green-900 to-slate-900 flex items-center justify-center">
-              ${profile.avatar ? `<img src="${esc(profile.avatar)}" class="w-full h-full object-cover" />` : `<span class="text-5xl">${esc(profile.iconEmoji || '🌴')}</span>`}
+              ${profile.avatar ? `<img src="${esc(profile.avatar)}" class="w-full h-full object-cover" />` : `<span class="text-5xl">${esc(profile.iconEmoji || '🏠')}</span>`}
               <button id="qv-edit-prof" class="absolute bottom-2.5 right-2.5 px-3 py-1.5 rounded-xl bg-black/60 text-white text-xs font-semibold backdrop-blur">Edit Cover</button>
             </div>
             <div class="p-4 grid grid-cols-3 gap-2 text-center">
-              <div class="p-2 rounded-xl bg-slate-100 dark:bg-surface-900"><p class="text-xs text-slate-400">Area</p><p class="font-bold text-sm text-emerald-400">${esc(profile.farmStats?.area || '3 Acres')}</p></div>
-              <div class="p-2 rounded-xl bg-slate-100 dark:bg-surface-900"><p class="text-xs text-slate-400">Trees</p><p class="font-bold text-sm text-emerald-400">${esc(profile.farmStats?.trees || '150')}</p></div>
-              <div class="p-2 rounded-xl bg-slate-100 dark:bg-surface-900"><p class="text-xs text-slate-400">Age</p><p class="font-bold text-sm text-amber-400">${esc(profile.farmStats?.age || '1 Year')}</p></div>
+              <div class="p-2 rounded-xl bg-slate-100 dark:bg-surface-900"><p class="text-xs text-slate-400">Area</p><p class="font-bold text-sm text-emerald-400">${esc(profile.farmStats?.area || 'Not set')}</p></div>
+              <div class="p-2 rounded-xl bg-slate-100 dark:bg-surface-900"><p class="text-xs text-slate-400">Units / Plots</p><p class="font-bold text-sm text-emerald-400">${esc(profile.farmStats?.trees || 'Not set')}</p></div>
+              <div class="p-2 rounded-xl bg-slate-100 dark:bg-surface-900"><p class="text-xs text-slate-400">Year / Age</p><p class="font-bold text-sm text-amber-400">${esc(profile.farmStats?.age || 'Not set')}</p></div>
             </div>
           </div>
         ` : `
         <!-- Hero Profile Card -->
         <div class="rounded-3xl p-5 bg-gradient-to-br from-indigo-950 via-slate-900 to-blue-950 border border-indigo-500/30 text-white shadow-xl flex items-center gap-4">
           <div class="relative">
-            ${renderProfileAvatar(profile, 'w-20 h-20', 'rounded-full')}
+            ${renderProfileAvatar(profile, 'w-20 h-20', 'rounded-2xl')}
             <button id="qv-edit-prof" class="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-indigo-500 text-white flex items-center justify-center shadow-lg border-2 border-slate-900" title="Edit Profile">
               ${iconSvg('edit', 'w-3.5 h-3.5')}
             </button>
@@ -1535,7 +1715,12 @@
             <h3 class="font-bold text-sm">Recent Entries</h3>
             <button id="qv-see-recent" class="text-xs font-semibold text-indigo-400">See all →</button>
           </div>
-          <div class="bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-2xl divide-y divide-slate-100 dark:divide-slate-700/60">
+          ${recentEntries.length === 0 ? `
+            <div class="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-5 text-center space-y-3">
+              <p class="text-xs text-slate-500">Nothing saved here yet. Add an entry to get started.</p>
+              <button id="qv-add-first-entry" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold">Add your first entry</button>
+            </div>
+          ` : `<div class="bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-2xl divide-y divide-slate-100 dark:divide-slate-700/60">
             ${recentEntries.slice(0, 3).map(e => `
               <div data-qv-open="${esc(e.id)}" class="cursor-pointer p-3.5 flex items-center justify-between gap-3">
                 <div class="flex items-center gap-3 min-w-0">
@@ -1548,12 +1733,8 @@
                 <span class="${e.favorite ? 'text-amber-400' : 'text-slate-400'}">${iconSvg('star', 'w-4 h-4', e.favorite)}</span>
               </div>
             `).join('')}
-          </div>
+          </div>`}
         </section>
-
-        <button id="qv-lock-btn" class="w-full py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/25">
-          ${iconSvg('lock', 'w-5 h-5')} Lock Vault
-        </button>
       </main>
 
       <!-- Bottom Nav -->
@@ -1566,7 +1747,9 @@
 
     document.getElementById('qv-back').onclick = () => { AppState.screen = 'home'; AppState.activeProfileId = null; render(); };
     document.getElementById('qv-lock-top').onclick = () => lockVault('Vault locked.');
-    document.getElementById('qv-lock-btn').onclick = () => lockVault('Vault locked.');
+    document.getElementById('qv-add-entry').onclick = () => openAddEntryMenu();
+    const addFirstEntryButton = document.getElementById('qv-add-first-entry');
+    if (addFirstEntryButton) addFirstEntryButton.onclick = () => openAddEntryMenu();
     document.getElementById('qv-to-vault').onclick = () => { AppState.screen = 'vault'; render(); };
     document.getElementById('qv-edit-prof').onclick = () => openProfileModal(profile.id);
     document.getElementById('qv-see-cats').onclick = () => { AppState.screen = 'vault'; AppState.activeNav = 'categories'; render(); };
@@ -1574,7 +1757,7 @@
     document.getElementById('qv-see-recent').onclick = () => { AppState.screen = 'vault'; AppState.activeNav = 'recent_added'; render(); };
     document.getElementById('qv-nav-home').onclick = () => { AppState.screen = 'home'; AppState.activeProfileId = null; render(); };
     document.getElementById('qv-nav-search').onclick = () => { AppState.screen = 'global_search'; AppState.searchQuery = ''; render(); };
-    document.getElementById('qv-nav-settings').onclick = () => { AppState.screen = 'settings'; render(); };
+    document.getElementById('qv-nav-settings').onclick = navigateToSettings;
 
     document.querySelectorAll('[data-qv-cat]').forEach(el => {
       el.onclick = () => {
@@ -1595,20 +1778,12 @@
       };
     });
     document.querySelectorAll('[data-open-alert]').forEach(el => {
-      el.onclick = () => {
-        AppState.activeEntryId = el.getAttribute('data-open-alert');
-        AppState.revealedFields.clear();
-        AppState.screen = 'entry_detail';
-        render();
-      };
+      el.onclick = () => openEntryDetail(el.getAttribute('data-open-alert'));
     });
     document.querySelectorAll('[data-qv-open]').forEach(el => {
       el.onclick = (ev) => {
         if (ev.target.closest('[data-qv-copy]')) return;
-        AppState.activeEntryId = el.getAttribute('data-qv-open');
-        AppState.revealedFields.clear();
-        AppState.screen = 'entry_detail';
-        render();
+        openEntryDetail(el.getAttribute('data-qv-open'));
       };
     });
   }
@@ -1834,17 +2009,21 @@
           <label class="block text-xs font-semibold text-slate-500 mb-1">Category Name *</label>
           <input id="cat-name" type="text" required value="${esc(cat?.name || '')}" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700" />
         </div>
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="block text-xs font-semibold text-slate-500 mb-1">Icon</label>
-            <select id="cat-icon" class="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700">
-              ${Object.keys(SVG_ICONS).map(k => `<option value="${k}" ${cat?.icon === k ? 'selected' : ''}>${k}</option>`).join('')}
-            </select>
+        <div>
+          <label class="block text-xs font-semibold text-slate-500 mb-1">Choose an icon</label>
+          <input id="cat-icon" type="hidden" value="${esc(cat?.icon || 'folder')}" />
+          <div id="cat-icon-options" class="grid grid-cols-6 gap-2 max-h-36 overflow-y-auto p-1">
+            ${Object.keys(SVG_ICONS).map(key => `
+              <button type="button" data-cat-icon="${esc(key)}" aria-label="${esc(key)} icon" title="${esc(key)}"
+                class="w-10 h-10 rounded-xl flex items-center justify-center transition ${cat?.icon === key || (!cat?.icon && key === 'folder') ? 'bg-blue-600 text-white ring-2 ring-blue-400' : 'bg-slate-100 dark:bg-surface-900 text-slate-500 hover:bg-blue-500/15 hover:text-blue-500'}">
+                ${iconSvg(key, 'w-5 h-5')}
+              </button>
+            `).join('')}
           </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-500 mb-1">Color</label>
-            <input id="cat-color" type="color" value="${esc(cat?.color || '#3b82f6')}" class="w-full h-10 rounded-xl cursor-pointer bg-transparent" />
-          </div>
+        </div>
+        <div class="flex items-center justify-between gap-4">
+          <label for="cat-color" class="text-xs font-semibold text-slate-500">Color</label>
+          <input id="cat-color" type="color" value="${esc(cat?.color || '#3b82f6')}" class="w-14 h-9 rounded-lg cursor-pointer bg-transparent" />
         </div>
         <div>
           <label class="block text-xs font-semibold text-slate-500 mb-1">Parent Category (optional subcategory)</label>
@@ -1864,6 +2043,23 @@
       </form>
     `);
     document.getElementById('cat-cancel').onclick = closeModal;
+    document.querySelectorAll('[data-cat-icon]').forEach(button => {
+      button.onclick = () => {
+        document.getElementById('cat-icon').value = button.dataset.catIcon;
+        document.querySelectorAll('[data-cat-icon]').forEach(option => {
+          option.classList.toggle('bg-blue-600', option === button);
+          option.classList.toggle('text-white', option === button);
+          option.classList.toggle('ring-2', option === button);
+          option.classList.toggle('ring-blue-400', option === button);
+          if (option !== button) {
+            option.classList.remove('bg-blue-600', 'text-white', 'ring-2', 'ring-blue-400');
+            option.classList.add('bg-slate-100', 'dark:bg-surface-900', 'text-slate-500');
+          } else {
+            option.classList.remove('bg-slate-100', 'dark:bg-surface-900', 'text-slate-500');
+          }
+        });
+      };
+    });
     document.getElementById('cat-form').onsubmit = async (e) => {
       e.preventDefault();
       const name = document.getElementById('cat-name').value.trim();
@@ -2095,7 +2291,11 @@
   function renderEntryDetailScreen() {
     const app = document.getElementById('app');
     const entry = AppState.vault.entries.find(e => e.id === AppState.activeEntryId);
-    if (!entry) { AppState.screen = 'vault'; return renderVaultScreen(); }
+    if (!entry) {
+      AppState.screen = AppState.entryReturnScreen || 'vault';
+      AppState.entryReturnScreen = null;
+      return render();
+    }
     const cat = AppState.vault.categories.find(c => c.id === entry.categoryId);
 
     app.innerHTML = `
@@ -2220,7 +2420,7 @@
       </main>
     `;
 
-    document.getElementById('btn-det-back').onclick = () => { AppState.screen = 'vault'; render(); };
+    document.getElementById('btn-det-back').onclick = returnFromEntryDetail;
     document.getElementById('btn-det-pin').onclick = async () => { entry.pinned = !entry.pinned; await saveVault(); showToast(entry.pinned ? 'Pinned to top' : 'Unpinned', 'info'); render(); };
     document.getElementById('btn-det-priv').onclick = async () => { entry.isPrivate = !entry.isPrivate; await saveVault(); showToast(entry.isPrivate ? 'Marked Private' : 'Private Mode off', 'info'); render(); };
     document.getElementById('btn-det-fav').onclick = async () => { entry.favorite = !entry.favorite; await saveVault(); render(); };
@@ -2374,14 +2574,20 @@
   // 7. ENTRY CREATION, TEMPLATES & CUSTOM FIELDS EDITOR
   // =========================================================================
   function openAddEntryMenu() {
+    const activeProfile = AppState.vault.profiles.find(profile => profile.id === AppState.activeProfileId);
+    const assetProfile = activeProfile?.spaceType === 'jewelry';
+    const templates = AppState.vault.templates.filter(template =>
+      !assetProfile || template.categoryId === 'cat_jewelry' ||
+      AppState.vault.categories.some(category => category.id === template.categoryId && category.parentId === 'cat_jewelry')
+    );
     openModal(`
-      <h2 class="text-lg font-bold mb-3">Add New Data</h2>
-      <p class="text-xs text-slate-500 mb-4">Start from a blank entry or choose a template:</p>
+      <h2 class="text-lg font-bold mb-3">${assetProfile ? 'Add an Asset' : 'Add New Data'}</h2>
+      <p class="text-xs text-slate-500 mb-4">${assetProfile ? 'Add a belonging or valuable to this collection:' : 'Start from a blank entry or choose a template:'}</p>
       <div class="space-y-2 max-h-80 overflow-y-auto">
         <button id="add-blank-entry" class="w-full p-3.5 rounded-xl bg-blue-600 text-white font-semibold text-sm text-left flex items-center justify-between">
-          <span>Blank Custom Entry</span><span>→</span>
+          <span>${assetProfile ? 'Other asset' : 'Blank Custom Entry'}</span><span>→</span>
         </button>
-        ${AppState.vault.templates.map(t => `
+        ${templates.map(t => `
           <button data-use-tpl="${esc(t.id)}" class="w-full p-3 rounded-xl bg-slate-100 dark:bg-surface-900 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm font-medium text-left flex items-center justify-between">
             <span>${esc(t.name)}</span>
             <span class="text-xs text-slate-400">${t.fields.length} fields</span>
@@ -2404,10 +2610,40 @@
   function openEntryEditorModal(entryId, templateId = null) {
     const existing = entryId ? AppState.vault.entries.find(e => e.id === entryId) : null;
     const tpl = templateId ? AppState.vault.templates.find(t => t.id === templateId) : null;
+    const activeProfile = AppState.vault.profiles.find(profile => profile.id === (existing?.profileId || AppState.activeProfileId));
+    const assetCategoryIds = new Set(['cat_jewelry']);
+    let hasAssetChild = true;
+    while (hasAssetChild) {
+      hasAssetChild = false;
+      AppState.vault.categories.forEach(category => {
+        if (category.parentId && assetCategoryIds.has(category.parentId) && !assetCategoryIds.has(category.id)) {
+          assetCategoryIds.add(category.id);
+          hasAssetChild = true;
+        }
+      });
+    }
+    const landCategoryIds = new Set(['cat_ladang']);
+    let hasLandChild = true;
+    while (hasLandChild) {
+      hasLandChild = false;
+      AppState.vault.categories.forEach(category => {
+        if (category.parentId && landCategoryIds.has(category.parentId) && !landCategoryIds.has(category.id)) {
+          landCategoryIds.add(category.id);
+          hasLandChild = true;
+        }
+      });
+    }
+    const assetEntry = activeProfile?.spaceType === 'jewelry' || assetCategoryIds.has(existing?.categoryId) || assetCategoryIds.has(tpl?.categoryId);
+    const landEntry = activeProfile?.spaceType === 'ladang' || landCategoryIds.has(existing?.categoryId) || landCategoryIds.has(tpl?.categoryId);
+    const categoryOptions = assetEntry
+      ? AppState.vault.categories.filter(category => assetCategoryIds.has(category.id))
+      : landEntry
+        ? AppState.vault.categories.filter(category => landCategoryIds.has(category.id))
+        : AppState.vault.categories;
 
     let draftIcon = existing ? JSON.parse(JSON.stringify(existing.icon)) : (tpl?.icon ? JSON.parse(JSON.stringify(tpl.icon)) : { type: 'svg', value: 'lock' });
     let draftName = existing?.name || '';
-    let draftCat = existing?.categoryId || tpl?.categoryId || '';
+    let draftCat = existing?.categoryId || tpl?.categoryId || (assetEntry ? 'cat_asset_other' : landEntry ? 'cat_ladang' : '');
     let draftTags = (existing?.tags || []).join(', ');
     let draftDesc = existing?.description || '';
     let customizeFields = false;
@@ -2458,9 +2694,12 @@
             <label class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Category</label>
             <select id="ed-cat" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm">
               <option value="">Uncategorized</option>
-              ${AppState.vault.categories.map(c => {
+              ${categoryOptions.map(c => {
                 const parent = c.parentId ? AppState.vault.categories.find(p => p.id === c.parentId) : null;
-                return `<option value="${esc(c.id)}" ${draftCat === c.id ? 'selected' : ''}>${parent ? esc(parent.name) + ' → ' : ''}${esc(c.name)}</option>`;
+                const label = assetEntry
+                  ? c.id === 'cat_jewelry' ? 'Other Belongings' : `${parent && parent.id !== 'cat_jewelry' ? `${esc(parent.name)} → ` : ''}${esc(c.name)}`
+                  : `${parent ? esc(parent.name) + ' → ' : ''}${esc(c.name)}`;
+                return `<option value="${esc(c.id)}" ${draftCat === c.id ? 'selected' : ''}>${label}</option>`;
               }).join('')}
             </select>
           </div>
@@ -2565,7 +2804,7 @@
                   </div>
                 `).join('')}
               </div>
-            ` : `<p class="text-[11px] text-slate-500">Attach vehicle photos, road tax, purchase receipts, or jewelry images.</p>`}
+            ` : `<p class="text-[11px] text-slate-500">Attach photos, documents, and receipts to keep useful records together.</p>`}
           </div>
 
           <!-- Collapsible More Options (Description & Tags) -->
@@ -3237,10 +3476,7 @@
       el.onclick = () => {
         const entry = AppState.vault.entries.find(x => x.id === el.dataset.gsOpen);
         if (entry) {
-          AppState.activeProfileId = entry.profileId;
-          AppState.activeEntryId = entry.id;
-          AppState.screen = 'entry_detail';
-          render();
+          openEntryDetail(entry.id);
         }
       };
     });
@@ -3253,87 +3489,137 @@
     const app = document.getElementById('app');
     const s = AppState.vault.settings;
     const backups = AppState.vault.backups || [];
+    const sortOptions = [
+      ['name_asc', 'Name A–Z'],
+      ['name_desc', 'Name Z–A'],
+      ['recent_created', 'Recently created'],
+      ['oldest_created', 'Oldest created'],
+      ['recent_modified', 'Recently modified'],
+      ['category', 'Category'],
+      ['manual', 'Manual order']
+    ];
 
     app.innerHTML = `
       <header class="sticky top-0 z-30 bg-slate-50/95 dark:bg-surface-950/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between">
-        <button id="btn-set-back" class="flex items-center gap-1.5 text-sm font-semibold">${iconSvg('back', 'w-5 h-5')} Back</button>
-        <h1 class="font-bold text-base">Settings &amp; Cloud Backup</h1>
-        <div class="w-12"></div>
+        <button id="btn-set-back" aria-label="Back" class="p-2 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-800">${iconSvg('back', 'w-5 h-5')}</button>
+        <div class="text-center">
+          <h1 class="font-bold text-base">Settings</h1>
+          <p class="text-[11px] text-slate-500">Make Vaultora work for you</p>
+        </div>
+        <div class="w-9"></div>
       </header>
 
       <main class="flex-1 p-4 sm:p-6 max-w-2xl mx-auto w-full space-y-5">
-        <section class="bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-2xl p-4 space-y-3">
-          <h2 class="font-bold text-sm uppercase tracking-wider text-slate-400">Security &amp; Preferences</h2>
-          <div class="flex items-center justify-between">
-            <span class="text-sm font-medium">Theme</span>
-            <select id="set-theme" class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm">
-              <option value="dark" ${s.theme === 'dark' ? 'selected' : ''}>Dark Mode (Android)</option>
-              <option value="light" ${s.theme === 'light' ? 'selected' : ''}>Light Mode</option>
-            </select>
+        <section class="bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-3xl p-5 space-y-4 shadow-sm">
+          <div class="flex items-start gap-3">
+            <div class="w-10 h-10 rounded-xl bg-indigo-500/10 text-indigo-500 flex items-center justify-center shrink-0">${iconSvg('shield', 'w-5 h-5')}</div>
+            <div>
+              <h2 class="font-bold text-sm">Security &amp; preferences</h2>
+              <p class="text-xs text-slate-500 mt-1">Choose how Vaultora behaves on this device.</p>
+            </div>
           </div>
-          <div class="flex items-center justify-between">
-            <span class="text-sm font-medium">Auto-Lock Inactivity</span>
-            <select id="set-autolock" class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm">
-              ${[1, 5, 15, 30, 0].map(m => `<option value="${m}" ${s.autoLockMinutes === m ? 'selected' : ''}>${m === 0 ? 'Never' : m + ' min'}</option>`).join('')}
-            </select>
-          </div>
-          <div class="flex items-center justify-between">
-            <span class="text-sm font-medium">Clipboard Auto-Clear</span>
-            <select id="set-clip" class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm">
-              ${[15, 30, 60, 0].map(sec => `<option value="${sec}" ${s.clipboardClearSeconds === sec ? 'selected' : ''}>${sec === 0 ? 'Disabled' : sec + 's'}</option>`).join('')}
-            </select>
+          <div class="space-y-3">
+            <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div><label for="set-theme" class="text-sm font-semibold">Appearance</label><p class="text-[11px] text-slate-500 mt-0.5">Pick a comfortable color theme.</p></div>
+              <select id="set-theme" class="w-full sm:w-44 px-3 py-2 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm">
+                <option value="dark" ${s.theme === 'dark' ? 'selected' : ''}>Dark mode</option>
+                <option value="light" ${s.theme === 'light' ? 'selected' : ''}>Light mode</option>
+              </select>
+            </div>
+            <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div><label for="set-autolock" class="text-sm font-semibold">Auto-lock</label><p class="text-[11px] text-slate-500 mt-0.5">Lock after a period without activity.</p></div>
+              <select id="set-autolock" class="w-full sm:w-44 px-3 py-2 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm">
+                ${[1, 5, 15, 30, 0].map(m => `<option value="${m}" ${s.autoLockMinutes === m ? 'selected' : ''}>${m === 0 ? 'Never' : m + ' minutes'}</option>`).join('')}
+              </select>
+            </div>
+            <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div><label for="set-clip" class="text-sm font-semibold">Clipboard auto-clear</label><p class="text-[11px] text-slate-500 mt-0.5">Clear copied sensitive values after this time.</p></div>
+              <select id="set-clip" class="w-full sm:w-44 px-3 py-2 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm">
+                ${[15, 30, 60, 0].map(sec => `<option value="${sec}" ${s.clipboardClearSeconds === sec ? 'selected' : ''}>${sec === 0 ? 'Disabled' : sec + ' seconds'}</option>`).join('')}
+              </select>
+            </div>
+            <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div><label for="set-trash" class="text-sm font-semibold">Trash cleanup</label><p class="text-[11px] text-slate-500 mt-0.5">Automatically remove items from Trash.</p></div>
+              <select id="set-trash" class="w-full sm:w-44 px-3 py-2 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm">
+                ${[7, 30, 90, 0].map(d => `<option value="${d}" ${s.trashAutoCleanDays === d ? 'selected' : ''}>${d === 0 ? 'Never' : d + ' days'}</option>`).join('')}
+              </select>
+            </div>
           </div>
           ${AppState.meta?.devMode ? `
-            <div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-2">
+            <div class="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3">
               <div>
-                <p class="text-xs font-bold text-amber-400">Prototype DevMode Active</p>
-                <p class="text-[11px] text-slate-400">Set a real Master Password to secure this vault.</p>
+                <p class="text-xs font-bold text-amber-400">Development mode is active</p>
+                <p class="text-[11px] text-slate-500 mt-0.5">Set a master password to protect this vault.</p>
               </div>
-              <button id="btn-exit-devmode" class="px-3 py-1.5 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold shrink-0">Set Password</button>
+              <button id="btn-exit-devmode" class="px-3.5 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold shrink-0">Set password</button>
             </div>
           ` : `
-            <div class="flex items-center justify-between">
-              <span class="text-sm font-medium">Master Password</span>
-              <button id="btn-exit-devmode" class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-blue-500">Change Password</button>
+            <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between p-3.5 rounded-2xl bg-emerald-500/5 border border-emerald-500/20">
+              <div><p class="text-sm font-semibold">Master password</p><p class="text-[11px] text-slate-500 mt-0.5">Update the password used to unlock your vault.</p></div>
+              <button id="btn-exit-devmode" class="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:border-blue-500">Change password</button>
             </div>
           `}
-          <div class="flex items-center justify-between">
-            <span class="text-sm font-medium">Trash Auto-Cleanup</span>
-            <select id="set-trash" class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm">
-              ${[7, 30, 90, 0].map(d => `<option value="${d}" ${s.trashAutoCleanDays === d ? 'selected' : ''}>${d === 0 ? 'Never' : d + ' days'}</option>`).join('')}
-            </select>
+        </section>
+
+        <section class="bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-3xl p-5 space-y-4 shadow-sm">
+          <div class="flex items-start gap-3">
+            <div class="w-10 h-10 rounded-xl bg-sky-500/10 text-sky-500 flex items-center justify-center shrink-0">${iconSvg('grid', 'w-5 h-5')}</div>
+            <div>
+              <h2 class="font-bold text-sm">Your vault view</h2>
+              <p class="text-xs text-slate-500 mt-1">Set your preferred entry layout and sorting.</p>
+            </div>
+          </div>
+          <div class="grid sm:grid-cols-2 gap-3">
+            <div><label for="set-view-mode" class="block text-xs font-semibold text-slate-500 mb-1.5">Default layout</label>
+              <select id="set-view-mode" class="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm">
+                <option value="list" ${(s.viewMode || AppState.viewMode) === 'list' ? 'selected' : ''}>List</option>
+                <option value="grid" ${(s.viewMode || AppState.viewMode) === 'grid' ? 'selected' : ''}>Grid</option>
+                <option value="detailed" ${(s.viewMode || AppState.viewMode) === 'detailed' ? 'selected' : ''}>Detailed</option>
+              </select>
+            </div>
+            <div><label for="set-sort" class="block text-xs font-semibold text-slate-500 mb-1.5">Default sort</label>
+              <select id="set-sort" class="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-sm">
+                ${sortOptions.map(([value, label]) => `<option value="${value}" ${(s.sortBy || AppState.sortBy) === value ? 'selected' : ''}>${esc(label)}</option>`).join('')}
+              </select>
+            </div>
           </div>
         </section>
 
-        <section class="bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-2xl p-4 space-y-2">
-          <h2 class="font-bold text-sm uppercase tracking-wider text-slate-400">Dashboard Widgets</h2>
-          <div class="grid grid-cols-2 gap-2 text-xs">
+        <section class="bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-3xl p-5 space-y-4 shadow-sm">
+          <div>
+            <h2 class="font-bold text-sm">Home dashboard</h2>
+            <p class="text-xs text-slate-500 mt-1">Choose which summary cards appear in your vault.</p>
+          </div>
+          <div class="grid sm:grid-cols-2 gap-2">
             ${[
-              ['totalEntries', 'Total Entries'],
-              ['totalCategories', 'Total Categories'],
-              ['favorites', 'Favorites'],
-              ['lastBackup', 'Last Backup']
-            ].map(([k, lbl]) => `
-              <label class="flex items-center gap-2"><input type="checkbox" data-widget="${k}" ${s.dashboardWidgets?.[k] ? 'checked' : ''} /> ${lbl}</label>
+              ['totalEntries', 'Total entries', 'Count saved records in this vault.'],
+              ['totalCategories', 'Total categories', 'Show how many categories you use.'],
+              ['favorites', 'Favorites', 'Show your favorite records.'],
+              ['lastBackup', 'Last backup', 'Show when a backup was created.']
+            ].map(([k, lbl, hint]) => `
+              <label class="flex items-start gap-3 p-3 rounded-xl bg-slate-50 dark:bg-surface-900 border border-slate-200/70 dark:border-slate-700/70 cursor-pointer">
+                <input type="checkbox" data-widget="${k}" ${s.dashboardWidgets?.[k] ? 'checked' : ''} class="mt-0.5 accent-indigo-500" />
+                <span><span class="block text-xs font-semibold">${lbl}</span><span class="block text-[11px] text-slate-500 mt-1">${hint}</span></span>
+              </label>
             `).join('')}
           </div>
         </section>
 
-        <section class="bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-2xl p-4 space-y-3">
+        <section class="bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-3xl p-5 space-y-4 shadow-sm">
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-2">
               <span class="text-blue-500">${iconSvg('cloud', 'w-5 h-5')}</span>
-              <h2 class="font-bold text-sm uppercase tracking-wider text-slate-400">Google Drive Encrypted Backup</h2>
+              <h2 class="font-bold text-sm">Encrypted backup</h2>
             </div>
             <span class="text-[11px] px-2 py-0.5 rounded-full ${s.driveConnectedEmail ? 'bg-emerald-500/15 text-emerald-500' : 'bg-slate-200 dark:bg-slate-700 text-slate-500'}">
               ${s.driveConnectedEmail ? 'Connected' : 'Not Connected'}
             </span>
           </div>
           <p class="text-xs text-slate-500 dark:text-slate-400">
-            Uses OAuth 2.0 <code class="px-1 bg-slate-100 dark:bg-slate-900 rounded">drive.file</code> scope (user-visible encrypted <code class="px-1 bg-slate-100 dark:bg-slate-900 rounded">.VAULT</code> files only, encrypted locally with AES-256-GCM before upload).
+            Create an encrypted local backup, or connect Google Drive to keep user-visible <code class="px-1 bg-slate-100 dark:bg-slate-900 rounded">.VAULT</code> files there. Vault files are encrypted locally before upload.
           </p>
           <div class="flex gap-2">
-            <input id="set-drive-cid" type="text" value="${esc(s.driveClientId || '')}" placeholder="Google OAuth Client ID (for live Drive sync)"
+            <input id="set-drive-cid" type="text" value="${esc(s.driveClientId || '')}" placeholder="Google OAuth Client ID"
               class="flex-1 px-3 py-2 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700 text-xs" />
             <button id="btn-drive-connect" class="px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold">
               ${s.driveConnectedEmail ? 'Change' : 'Connect'}
@@ -3341,13 +3627,13 @@
           </div>
           <div class="grid grid-cols-2 gap-2 text-xs">
             <div>
-              <label class="block text-slate-500 mb-1">Auto-Backup Schedule</label>
+              <label for="set-bkp-freq" class="block text-slate-500 mb-1">Backup schedule</label>
               <select id="set-bkp-freq" class="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700">
                 ${['manual', 'daily', 'weekly', 'monthly'].map(f => `<option value="${f}" ${s.autoBackupFrequency === f ? 'selected' : ''}>${f.toUpperCase()}</option>`).join('')}
               </select>
             </div>
             <div>
-              <label class="block text-slate-500 mb-1">Retention Limit</label>
+              <label for="set-bkp-ret" class="block text-slate-500 mb-1">Keep backups</label>
               <select id="set-bkp-ret" class="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-200 dark:border-slate-700">
                 ${[5, 10, 20].map(n => `<option value="${n}" ${s.backupRetention === n ? 'selected' : ''}>Keep latest ${n}</option>`).join('')}
               </select>
@@ -3376,7 +3662,8 @@
     `;
 
     document.getElementById('btn-set-back').onclick = () => {
-      AppState.screen = AppState.activeProfileId ? 'vault' : 'home';
+      AppState.screen = AppState.settingsReturnScreen || (AppState.activeProfileId ? 'vault' : 'home');
+      AppState.settingsReturnScreen = null;
       render();
     };
     const exitDevBtn = document.getElementById('btn-exit-devmode');
@@ -3418,6 +3705,16 @@
     };
     document.getElementById('set-theme').onchange = async (e) => { s.theme = e.target.value; applyTheme(); await saveVault(); };
 
+    document.getElementById('set-view-mode').onchange = async (e) => {
+      AppState.viewMode = e.target.value;
+      s.viewMode = AppState.viewMode;
+      await saveVault();
+    };
+    document.getElementById('set-sort').onchange = async (e) => {
+      AppState.sortBy = e.target.value;
+      s.sortBy = AppState.sortBy;
+      await saveVault();
+    };
     document.getElementById('set-autolock').onchange = async (e) => { s.autoLockMinutes = parseInt(e.target.value, 10); resetAutoLock(); await saveVault(); };
     document.getElementById('set-clip').onchange = async (e) => { s.clipboardClearSeconds = parseInt(e.target.value, 10); await saveVault(); };
     document.getElementById('set-trash').onchange = async (e) => { s.trashAutoCleanDays = parseInt(e.target.value, 10); await saveVault(); };
@@ -3547,7 +3844,6 @@
           AppState.vault = dec.vault;
           AppState.unlocked = true;
           await saveMeta();
-          await saveVault();
         } else {
           const mode = document.querySelector('input[name="res-mode"]:checked')?.value || 'merge';
           if (mode === 'replace') {
@@ -3558,8 +3854,9 @@
             const eIds = new Set(AppState.vault.entries.map(x => x.id));
             dec.vault.entries.forEach(x => { if (!eIds.has(x.id)) AppState.vault.entries.push(x); });
           }
-          await saveVault();
         }
+        ensureDefaultCategoriesAndTemplates();
+        await saveVault();
         closeModal();
         showToast('Vault restored successfully!', 'success');
         AppState.screen = 'home';
@@ -3800,6 +4097,12 @@
     `;
   }
 
+  function navigateToSettings() {
+    if (AppState.screen !== 'settings') AppState.settingsReturnScreen = AppState.screen;
+    AppState.screen = 'settings';
+    render();
+  }
+
   function bindBottomNavBar() {
     document.querySelectorAll('[data-bnav]').forEach(btn => {
       btn.onclick = () => {
@@ -3807,7 +4110,7 @@
         if (t === 'home') { AppState.screen = 'home'; AppState.activeProfileId = null; render(); }
         else if (t === 'search') { AppState.screen = 'global_search'; AppState.searchQuery = ''; render(); }
         else if (t === 'notifications') { AppState.screen = 'notifications'; render(); }
-        else if (t === 'settings') { AppState.screen = 'settings'; render(); }
+        else if (t === 'settings') navigateToSettings();
         else if (t === 'add') {
           const activeProfs = AppState.vault.profiles.filter(p => !p.archived);
           if (AppState.activeProfileId) {
@@ -3829,7 +4132,7 @@
               <div class="space-y-2 max-h-72 overflow-y-auto">
                 ${activeProfs.map(p => `
                   <button data-pick-add-prof="${esc(p.id)}" class="w-full p-3 rounded-xl bg-slate-100 dark:bg-surface-900 hover:bg-indigo-500/15 flex items-center gap-3 text-left">
-                    ${renderProfileAvatar(p, 'w-9 h-9', 'rounded-full')}
+                    ${renderProfileAvatar(p, 'w-9 h-9', 'rounded-2xl')}
                     <div class="min-w-0 flex-1">
                       <p class="font-semibold text-sm truncate">${esc(p.name)}</p>
                       <p class="text-[11px] text-slate-400 truncate">${esc(p.description || p.spaceType || 'Profile')}</p>
@@ -3858,113 +4161,106 @@
   function renderLadangScreen() {
     const app = document.getElementById('app');
     const ladangList = AppState.vault.profiles.filter(p => !p.archived && p.spaceType === 'ladang');
-    const profile = AppState.vault.profiles.find(p => p.id === AppState.activeProfileId) || ladangList[0];
-    if (!profile) { AppState.screen = 'home'; return renderHomeScreen(); }
+    const profile = ladangList.find(p => p.id === AppState.activeProfileId) || ladangList[0];
+    if (!profile) {
+      app.innerHTML = `
+        <header class="sticky top-0 z-30 bg-slate-50/95 dark:bg-surface-950/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between">
+          <button id="land-empty-back" class="p-2 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-800">${iconSvg('back', 'w-5 h-5')}</button>
+          <div class="text-center">
+            <h1 class="font-bold text-base">Land</h1>
+            <p class="text-[11px] text-slate-500">Property, land, and related records</p>
+          </div>
+          <span class="w-9"></span>
+        </header>
+        <main class="flex-1 p-4 max-w-lg mx-auto w-full pb-24">
+          <div class="mt-4 p-6 text-center rounded-2xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700 space-y-3">
+            <div class="w-12 h-12 mx-auto rounded-2xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center">${iconSvg('folder', 'w-6 h-6')}</div>
+            <div>
+              <h2 class="font-bold text-base">Keep your land details together</h2>
+              <p class="text-xs text-slate-500 mt-1">Create a land space for property details, documents, maintenance, and records.</p>
+            </div>
+            <button id="land-create-first" class="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold">Create land space</button>
+          </div>
+        </main>
+        ${renderBottomNavBar('home')}
+      `;
+      bindBottomNavBar();
+      document.getElementById('land-empty-back').onclick = () => { AppState.screen = 'home'; render(); };
+      document.getElementById('land-create-first').onclick = () => openProfileModal(null, {
+        spaceType: 'ladang', fixedSpaceType: 'ladang', iconEmoji: '🏠', color: '#16a34a', screenOnCreate: 'ladang_view'
+      });
+      return;
+    }
     AppState.activeProfileId = profile.id;
 
-    const entries = getProfileEntries(profile.id, false);
-    const checklistEntries = entries.filter(e => (e.fields || []).some(f => f.type === 'Checklist'));
-    const recordEntries = entries;
+    const recordEntries = getProfileEntries(profile.id, false);
 
     app.innerHTML = `
       <header class="sticky top-0 z-30 bg-slate-50/95 dark:bg-surface-950/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between">
         <button id="lad-back" class="p-2 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-800">${iconSvg('back', 'w-5 h-5')}</button>
         <div class="text-center">
-          <h1 class="font-bold text-base flex items-center justify-center gap-1.5"><span>${esc(profile.iconEmoji || '🌴')}</span> ${esc(profile.name)}</h1>
-          <p class="text-[11px] text-slate-500">${esc(profile.description || 'Plantation Records')}</p>
+          <h1 class="font-bold text-base">Land records</h1>
+          <p class="text-[11px] text-slate-500">${esc(profile.name)} · ${recordEntries.length} ${recordEntries.length === 1 ? 'land' : 'lands'}</p>
           ${ladangList.length > 1 ? `<div class="flex justify-center gap-1 mt-1">${ladangList.map(lp => `<button data-switch-lad="${esc(lp.id)}" class="px-2 py-0.5 rounded-full text-[10px] font-semibold ${lp.id === profile.id ? 'bg-emerald-600 text-white' : 'bg-slate-200 dark:bg-slate-800 text-slate-500'}">${esc(lp.name)}</button>`).join('')}</div>` : ''}
         </div>
-        <button id="lad-add-btn" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold">+ Record</button>
+        <button id="lad-add-btn" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold">+ Add Land</button>
       </header>
 
       <main class="flex-1 p-4 space-y-5 max-w-lg mx-auto w-full pb-24">
-        <!-- Cover & Farm KPIs -->
-        <div class="rounded-3xl overflow-hidden bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 shadow-xl">
-          <div class="relative h-40 overflow-hidden">
-            ${profile.avatar ? `<img src="${esc(profile.avatar)}" class="w-full h-full object-cover" />` : renderPlaceholderArt('ladang', profile.name)}
-            <button id="lad-edit-cover" class="absolute bottom-2.5 right-2.5 px-3 py-1.5 rounded-xl bg-black/65 text-white text-xs font-semibold backdrop-blur flex items-center gap-1">
-              ${iconSvg('edit', 'w-3.5 h-3.5')} Edit
-            </button>
-          </div>
-          <div class="px-3.5 pt-3 flex items-center justify-between text-xs">
-            <span class="text-slate-400 font-medium">Primary Crop</span>
-            <span class="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 font-bold">${esc(profile.farmStats?.crop || 'Oil Palm / Cocoa / Rubber')}</span>
-          </div>
-          <div class="p-3.5 grid grid-cols-3 gap-2 text-center">
-            <div class="p-2.5 rounded-2xl bg-slate-100 dark:bg-surface-900">
-              <p class="text-[11px] text-slate-400">Area</p>
-              <p class="font-bold text-sm text-emerald-400 mt-0.5">${esc(profile.farmStats?.area || '3 Acres')}</p>
-            </div>
-            <div class="p-2.5 rounded-2xl bg-slate-100 dark:bg-surface-900">
-              <p class="text-[11px] text-slate-400">Trees</p>
-              <p class="font-bold text-sm text-emerald-400 mt-0.5">${esc(profile.farmStats?.trees || '150')}</p>
-            </div>
-            <div class="p-2.5 rounded-2xl bg-slate-100 dark:bg-surface-900">
-              <p class="text-[11px] text-slate-400">Crop Age</p>
-              <p class="font-bold text-sm text-amber-400 mt-0.5">${esc(profile.farmStats?.age || '1 Year')}</p>
+        <div class="p-4 rounded-2xl bg-emerald-500/5 border border-emerald-500/15 space-y-2">
+          <div class="flex items-start gap-3">
+            <div class="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0">${iconSvg('folder', 'w-4 h-4')}</div>
+            <div>
+              <h2 class="font-semibold text-sm">One entry per land title</h2>
+              <p class="text-xs text-slate-500 mt-1">Keep Geran / hakmilik references, lot and mukim details, ownership notes, and document scans together. Check official particulars against your original documents.</p>
             </div>
           </div>
         </div>
 
-        <!-- Records -->
         <section class="space-y-2.5">
           <div class="flex items-center justify-between">
-            <h2 class="font-bold text-sm">Records (${recordEntries.length})</h2>
-            <button id="lad-edit-kpis" class="text-xs font-semibold text-emerald-400">Edit Farm Info</button>
+            <h2 class="font-bold text-sm">Your lands (${recordEntries.length})</h2>
+            <button id="lad-edit-space" class="text-xs font-semibold text-emerald-400">Collection settings</button>
           </div>
-          <div class="bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-2xl divide-y divide-slate-100 dark:divide-slate-700/60">
-            ${recordEntries.length === 0 ? `<p class="p-5 text-center text-xs text-slate-500">No farm records yet.</p>` : recordEntries.map(e => {
-              const priceF = (e.fields || []).find(f => f.label.toLowerCase().includes('price'));
-              const dateF = (e.fields || []).find(f => f.type === 'Date');
-              const thumb = e.attachments?.[0]?.dataUrl;
-              return `
-                <div data-lad-open="${esc(e.id)}" class="cursor-pointer p-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-700/30">
-                  <div class="flex items-center gap-3 min-w-0">
-                    ${renderEntryIcon(e.icon, 'w-10 h-10')}
-                    <div class="min-w-0">
-                      <p class="font-semibold text-sm truncate">${esc(e.name)}</p>
-                      <p class="text-xs text-slate-500 truncate">${dateF?.value || ''} ${priceF?.value ? `• RM${esc(priceF.value)}` : ''}</p>
-                    </div>
-                  </div>
-                  ${thumb ? `<img src="${esc(thumb)}" class="w-10 h-10 rounded-lg object-cover border border-slate-700 shrink-0" />` : `<span class="text-slate-400">›</span>`}
-                </div>
-              `;
-            }).join('')}
-          </div>
+          ${recordEntries.length === 0 ? `
+            <div class="p-6 text-center rounded-2xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700 space-y-3">
+              <div class="w-11 h-11 mx-auto rounded-2xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center">${iconSvg('folder', 'w-5 h-5')}</div>
+              <div>
+                <p class="font-semibold text-sm">No land titles yet</p>
+                <p class="text-xs text-slate-500 mt-1">Add a separate record for each land or property.</p>
+              </div>
+              <button id="lad-add-empty" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold">+ Add first land</button>
+            </div>
+          ` : `
+            <div class="space-y-2.5">
+              ${recordEntries.map(e => {
+                const fields = e.fields || [];
+                const fieldValue = pattern => fields.find(field => pattern.test(field.label) && String(field.value || '').trim())?.value || '';
+                const titleType = fieldValue(/title type|record type/i);
+                const lotNumber = fieldValue(/lot/i);
+                const location = [
+                  fieldValue(/mukim|town/i),
+                  fieldValue(/district|daerah/i),
+                  fieldValue(/state|negeri/i),
+                  fieldValue(/address|location/i)
+                ].filter(Boolean).join(', ');
+                const area = fieldValue(/land area|^area$/i);
+                const thumb = e.attachments?.[0]?.dataUrl;
+                return `
+                  <button type="button" data-lad-open="${esc(e.id)}" class="w-full text-left p-3.5 rounded-2xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 hover:border-emerald-500/40 transition flex items-center gap-3">
+                    ${renderEntryIcon(e.icon, 'w-11 h-11')}
+                    <span class="min-w-0 flex-1">
+                      <span class="block font-semibold text-sm truncate">${esc(e.name)}</span>
+                      <span class="block text-xs text-slate-500 truncate mt-1">${esc([titleType, lotNumber ? `Lot ${lotNumber}` : '', location].filter(Boolean).join(' · ') || 'Add title and location details')}</span>
+                      ${area ? `<span class="block text-[11px] text-slate-400 mt-1">Area: ${esc(area)}</span>` : ''}
+                    </span>
+                    ${thumb ? `<img src="${esc(thumb)}" alt="" class="w-10 h-10 rounded-lg object-cover border border-slate-700 shrink-0" />` : `<span class="text-slate-400" aria-hidden="true">›</span>`}
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          `}
         </section>
-
-        <!-- Checklists -->
-        ${checklistEntries.length ? `
-          <section class="space-y-2.5">
-            <h2 class="font-bold text-sm">Checklists</h2>
-            ${checklistEntries.map(e => {
-              const chkF = e.fields.find(f => f.type === 'Checklist');
-              let items = [];
-              try { items = JSON.parse(chkF.value || '[]'); } catch {}
-              const done = items.filter(x => x.done).length;
-              const pct = items.length ? Math.round((done / items.length) * 100) : 0;
-              return `
-                <div class="bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-2xl p-4 space-y-2.5">
-                  <div class="flex items-center justify-between text-xs font-semibold">
-                    <span>${esc(chkF.label || e.name)}</span>
-                    <span class="text-emerald-400">${done} / ${items.length}</span>
-                  </div>
-                  <div class="h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
-                    <div class="h-full bg-emerald-500 transition-all" style="width:${pct}%"></div>
-                  </div>
-                  <div class="space-y-1.5 pt-1">
-                    ${items.map((it, idx) => `
-                      <label class="flex items-center gap-2.5 text-xs cursor-pointer">
-                        <input type="checkbox" data-lad-chk="${esc(e.id)}|${esc(chkF.id)}|${idx}" ${it.done ? 'checked' : ''} class="w-4 h-4 accent-emerald-500" />
-                        <span class="${it.done ? 'line-through text-slate-400' : ''}">${esc(it.text)}</span>
-                      </label>
-                    `).join('')}
-                  </div>
-                </div>
-              `;
-            }).join('')}
-          </section>
-        ` : ''}
       </main>
       ${renderBottomNavBar('home')}
     `;
@@ -3975,301 +4271,335 @@
       b.onclick = () => { AppState.activeProfileId = b.getAttribute('data-switch-lad'); render(); };
     });
     document.getElementById('lad-add-btn').onclick = () => openEntryEditorModal(null, 'tpl_ladang');
-    document.getElementById('lad-edit-cover').onclick = () => openProfileModal(profile.id);
-    document.getElementById('lad-edit-kpis').onclick = () => {
-      openModal(`
-        <h2 class="text-lg font-bold mb-3">Edit Farm Details</h2>
-        <form id="kpi-form" class="space-y-3">
-          <div><label class="block text-xs text-slate-400 mb-1">Primary Crop (e.g. Oil Palm, Rubber, Cocoa Beans)</label><input id="kpi-crop" value="${esc(profile.farmStats?.crop || 'Oil Palm')}" class="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-700" /></div>
-          <div><label class="block text-xs text-slate-400 mb-1">Area</label><input id="kpi-area" value="${esc(profile.farmStats?.area || '3 Acres')}" class="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-700" /></div>
-          <div><label class="block text-xs text-slate-400 mb-1">Trees / Plots</label><input id="kpi-trees" value="${esc(profile.farmStats?.trees || '150')}" class="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-700" /></div>
-          <div><label class="block text-xs text-slate-400 mb-1">Crop Age</label><input id="kpi-age" value="${esc(profile.farmStats?.age || '4 Years')}" class="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-surface-900 border border-slate-700" /></div>
-          <div class="flex gap-2 pt-2">
-            <button type="button" id="kpi-cancel" class="flex-1 py-2.5 rounded-xl bg-slate-700 text-sm">Cancel</button>
-            <button type="submit" class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold">Save</button>
-          </div>
-        </form>
-      `);
-      document.getElementById('kpi-cancel').onclick = closeModal;
-      document.getElementById('kpi-form').onsubmit = async (ev) => {
-        ev.preventDefault();
-        profile.farmStats = {
-          crop: document.getElementById('kpi-crop').value.trim(),
-          area: document.getElementById('kpi-area').value.trim(),
-          trees: document.getElementById('kpi-trees').value.trim(),
-          age: document.getElementById('kpi-age').value.trim()
-        };
-        await saveVault();
-        closeModal();
-        render();
-      };
-    };
+    const emptyAddButton = document.getElementById('lad-add-empty');
+    if (emptyAddButton) emptyAddButton.onclick = () => openEntryEditorModal(null, 'tpl_ladang');
+    document.getElementById('lad-edit-space').onclick = () => openProfileModal(profile.id);
     document.querySelectorAll('[data-lad-open]').forEach(el => {
-      el.onclick = () => { AppState.activeEntryId = el.getAttribute('data-lad-open'); AppState.screen = 'entry_detail'; render(); };
-    });
-    document.querySelectorAll('[data-lad-chk]').forEach(cb => {
-      cb.onchange = async () => {
-        const [eid, fid, idxStr] = cb.getAttribute('data-lad-chk').split('|');
-        const ent = AppState.vault.entries.find(x => x.id === eid);
-        const f = ent?.fields?.find(x => x.id === fid);
-        if (!f) return;
-        let items = [];
-        try { items = JSON.parse(f.value || '[]'); } catch {}
-        if (items[parseInt(idxStr, 10)]) items[parseInt(idxStr, 10)].done = cb.checked;
-        f.value = JSON.stringify(items);
-        await saveVault();
-        render();
-      };
+      el.onclick = () => openEntryDetail(el.getAttribute('data-lad-open'));
     });
   }
 
-  function parseAssetWeightGrams(entry) {
-    const wtField = (entry.fields || []).find(f => f.label.toLowerCase().includes('purity') || f.label.toLowerCase().includes('weight'));
-    const txt = (wtField?.value || entry.description || '').toLowerCase();
-    const gMatch = txt.match(/([0-9]+(?:\.[0-9]+)?)\s*g\b/);
-    if (gMatch) return parseFloat(gMatch[1]) || 0;
-    const ozMatch = txt.match(/([0-9]+(?:\.[0-9]+)?)\s*oz\b/);
-    if (ozMatch) return (parseFloat(ozMatch[1]) || 0) * 31.1034768;
-    return 0;
+  function getPreciousMetalCategoryIds() {
+    const ids = new Set(['cat_asset_precious_metals']);
+    let foundChild = true;
+    while (foundChild) {
+      foundChild = false;
+      AppState.vault.categories.forEach(category => {
+        if (category.parentId && ids.has(category.parentId) && !ids.has(category.id)) {
+          ids.add(category.id);
+          foundChild = true;
+        }
+      });
+    }
+    return ids;
   }
 
-  function detectAssetMetal(entry) {
-    const hay = (entry.name + ' ' + (entry.description || '') + ' ' + (entry.tags || []).join(' ') + ' ' +
-      (entry.fields || []).map(f => f.value || '').join(' ')).toLowerCase();
-    if (hay.includes('silver') || hay.includes('xag')) return 'Silver';
-    if (hay.includes('gold') || hay.includes('dinar') || hay.includes('xau')) return 'Gold';
-    return 'Other';
+  const PRECIOUS_METAL_QUOTES = [
+    { symbol: 'XAU', name: 'Gold', categoryId: 'cat_metal_gold' },
+    { symbol: 'XAG', name: 'Silver', categoryId: 'cat_metal_silver' },
+    { symbol: 'XPT', name: 'Platinum', categoryId: 'cat_metal_platinum' },
+    { symbol: 'XPD', name: 'Palladium', categoryId: 'cat_metal_palladium' },
+    { symbol: 'HG', name: 'Copper', categoryId: 'cat_metal_copper' }
+  ];
+  const TROY_OUNCE_GRAMS = 31.1034768;
+  const MARKET_UNIT_GRAMS = { XAU: TROY_OUNCE_GRAMS, XAG: TROY_OUNCE_GRAMS, XPT: TROY_OUNCE_GRAMS, XPD: TROY_OUNCE_GRAMS, HG: 453.59237 };
+  const MARKET_UNIT_LABELS = { XAU: 'troy oz', XAG: 'troy oz', XPT: 'troy oz', XPD: 'troy oz', HG: 'lb' };
+
+  function getPreciousMetalSymbol(entry) {
+    const category = AppState.vault.categories.find(item => item.id === entry.categoryId);
+    const byCategory = PRECIOUS_METAL_QUOTES.find(item => item.categoryId === category?.id);
+    if (byCategory) return byCategory.symbol;
+    const fields = entry.fields || [];
+    const customSymbol = fields.find(field => field.label.toLowerCase() === 'market symbol (optional)')?.value?.trim().toUpperCase();
+    if (customSymbol && /^[A-Z0-9]{2,6}$/.test(customSymbol)) return customSymbol;
+    const material = [entry.name, ...fields
+      .filter(field => /metal|material|type/i.test(field.label))
+      .map(field => field.value)]
+      .join(' ')
+      .toLowerCase();
+    const byName = PRECIOUS_METAL_QUOTES.find(item => material.includes(item.name.toLowerCase()));
+    return byName?.symbol || null;
   }
 
-  function fmtAssetCur(valMyr, fx, cur) {
-    const v = cur === 'USD' ? (valMyr / (fx || 4.1604)) : valMyr;
-    const prefix = cur === 'USD' ? '$' : 'RM ';
-    const abs = Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    return (v < 0 ? '-' : '') + prefix + abs;
+  function getLiveMetalPricePerGram(entry) {
+    const symbol = getPreciousMetalSymbol(entry);
+    const quote = symbol ? AppState.metalMarketData.quotes[symbol] : null;
+    const unitGrams = MARKET_UNIT_GRAMS[symbol];
+    if (!quote || !unitGrams || !AppState.metalMarketData.myrPerUsd) return null;
+    return quote.priceUsdPerUnit / unitGrams * AppState.metalMarketData.myrPerUsd;
+  }
+
+  function getPreciousMetalEstimate(entry) {
+    const fields = entry.fields || [];
+    const readNumber = label => {
+      const field = fields.find(item => item.label.toLowerCase() === label.toLowerCase());
+      if (!field || !String(field.value || '').trim()) return null;
+      const value = Number(String(field.value).replace(/,/g, '').trim());
+      return Number.isFinite(value) ? value : null;
+    };
+    const weight = readNumber('Weight (g)');
+    const purity = readNumber('Purity (‰)');
+    const liveRatePerGram = getLiveMetalPricePerGram(entry);
+    const pricePerGram = liveRatePerGram || readNumber('Price per Pure Gram (RM)');
+    if (weight === null || purity === null || pricePerGram === null || weight <= 0 || purity <= 0 || purity > 1000 || pricePerGram <= 0) return null;
+    return weight * (purity / 1000) * pricePerGram;
+  }
+
+  function refreshPreciousMetalMarket() {
+    const market = AppState.metalMarketData;
+    if (market.loading) return;
+    market.loading = true;
+    market.errors = [];
+    renderJewelryScreen();
+
+    const symbols = new Set(PRECIOUS_METAL_QUOTES.map(item => item.symbol));
+    const metalCategoryIds = getPreciousMetalCategoryIds();
+    AppState.vault.entries
+      .filter(entry => metalCategoryIds.has(entry.categoryId))
+      .forEach(entry => {
+        const symbol = getPreciousMetalSymbol(entry);
+        if (symbol) symbols.add(symbol);
+      });
+    const errors = [];
+    const quotes = {};
+    const fxRequest = fetch('https://open.er-api.com/v6/latest/USD', { cache: 'no-store' })
+      .then(async response => {
+        if (!response.ok) throw new Error(`Exchange-rate request failed (HTTP ${response.status}).`);
+        const data = await response.json();
+        const rate = Number(data.rates?.MYR);
+        if (data.result !== 'success' || !Number.isFinite(rate) || rate <= 0) throw new Error('USD/MYR exchange-rate data was invalid.');
+        return { rate, updatedAt: data.time_last_update_utc || null };
+      })
+      .then(result => ({ result }), error => ({ error }));
+
+    return (async () => {
+      for (const symbol of symbols) {
+        try {
+          const response = await fetch(`https://api.gold-api.com/price/${encodeURIComponent(symbol)}`, { cache: 'no-store' });
+          if (!response.ok) throw new Error(`Market quote unavailable (HTTP ${response.status}).`);
+          const data = await response.json();
+          const price = Number(data.price);
+          if (data.symbol !== symbol || data.currency !== 'USD' || !Number.isFinite(price) || price <= 0) {
+            throw new Error('Market quote returned invalid data.');
+          }
+          quotes[symbol] = {
+            symbol,
+            name: String(data.name || symbol),
+            priceUsdPerUnit: price,
+            unitLabel: MARKET_UNIT_LABELS[symbol] || null,
+            updatedAt: data.updatedAt || null
+          };
+        } catch (error) {
+          errors.push(`${symbol}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+
+      const fx = await fxRequest;
+      if (fx.result) {
+        market.myrPerUsd = fx.result.rate;
+        market.fxUpdatedAt = fx.result.updatedAt;
+      } else {
+        errors.push(`USD/MYR: ${fx.error instanceof Error ? fx.error.message : String(fx.error)}`);
+      }
+      market.quotes = { ...market.quotes, ...quotes };
+      market.errors = errors;
+      market.lastFetchedAt = nowISO();
+      market.status = Object.keys(quotes).length && market.myrPerUsd
+        ? errors.length ? 'partial' : 'ready'
+        : 'error';
+      market.loading = false;
+      if (AppState.screen === 'jewelry_view') renderJewelryScreen();
+    })();
   }
 
   function renderJewelryScreen() {
     const app = document.getElementById('app');
     const jList = AppState.vault.profiles.filter(p => !p.archived && p.spaceType === 'jewelry');
-    const profile = AppState.vault.profiles.find(p => p.id === AppState.activeProfileId) || jList[0];
-    if (!profile) { AppState.screen = 'home'; return renderHomeScreen(); }
+    const profile = jList.find(p => p.id === AppState.activeProfileId) || jList[0];
+    if (!profile) {
+      app.innerHTML = `
+        <header class="sticky top-0 z-30 bg-slate-50/95 dark:bg-surface-950/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between">
+          <button id="assets-empty-back" class="p-2 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-800">${iconSvg('back', 'w-5 h-5')}</button>
+          <div class="text-center">
+            <h1 class="font-bold text-base">Assets</h1>
+            <p class="text-[11px] text-slate-500">Things you want to keep organised</p>
+          </div>
+          <span class="w-9"></span>
+        </header>
+        <main class="flex-1 p-4 max-w-lg mx-auto w-full pb-24">
+          <div class="mt-4 p-6 text-center rounded-2xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700 space-y-3">
+            <div class="w-12 h-12 mx-auto rounded-2xl bg-amber-500/10 text-amber-500 flex items-center justify-center">${iconSvg('gem', 'w-6 h-6')}</div>
+            <div>
+              <h2 class="font-bold text-base">Start an asset collection</h2>
+              <p class="text-xs text-slate-500 mt-1">Keep valuables, household items, photos, and notes in one simple list.</p>
+            </div>
+            <button id="assets-create-first" class="px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-semibold">Create asset collection</button>
+          </div>
+        </main>
+        ${renderBottomNavBar('home')}
+      `;
+      bindBottomNavBar();
+      document.getElementById('assets-empty-back').onclick = () => { AppState.screen = 'home'; render(); };
+      document.getElementById('assets-create-first').onclick = () => openProfileModal(null, {
+        spaceType: 'jewelry', fixedSpaceType: 'jewelry', iconEmoji: '💎', color: '#eab308', screenOnCreate: 'jewelry_view'
+      });
+      return;
+    }
     AppState.activeProfileId = profile.id;
 
-    if (!AppState.vault.assetMarket) AppState.vault.assetMarket = { goldUsdOz: 3808.60, silverUsdOz: 46.07, usdMyr: 4.1604 };
-    if (!Array.isArray(AppState.vault.assetShoppingList)) AppState.vault.assetShoppingList = [];
-
-    const mkt = AppState.vault.assetMarket;
-    const fx = Number(mkt.usdMyr) || 4.1604;
-    const myrUsd = 1 / fx;
-    const GRAMS_OZ = 31.1034768;
-    const goldMyrG = (mkt.goldUsdOz / GRAMS_OZ) * fx;
-    const silverMyrG = (mkt.silverUsdOz / GRAMS_OZ) * fx;
-    const cur = AppState.assetDisplayCurrency || 'MYR';
-
-    const all = getProfileEntries(profile.id, false);
-    const enriched = all.map(e => {
-      const metal = detectAssetMetal(e);
-      const grams = parseAssetWeightGrams(e);
-      const priceField = (e.fields || []).find(f => f.label.toLowerCase().includes('price'));
-      const costMyr = parseFloat(String(priceField?.value || '0').replace(/[^0-9.-]/g, '')) || 0;
-      let currentMyr = costMyr;
-      if (grams > 0 && metal === 'Gold') currentMyr = grams * goldMyrG;
-      else if (grams > 0 && metal === 'Silver') currentMyr = grams * silverMyrG;
-      const pnlMyr = currentMyr - costMyr;
-      const pnlPct = costMyr > 0 ? (pnlMyr / costMyr) * 100 : 0;
-      return { entry: e, metal, grams, costMyr, currentMyr, pnlMyr, pnlPct };
+    const items = getProfileEntries(profile.id, false);
+    const metalCategoryIds = getPreciousMetalCategoryIds();
+    const preciousMetals = items.filter(entry => metalCategoryIds.has(entry.categoryId));
+    const visibleItems = AppState.assetFilter === 'precious_metals' ? preciousMetals : items;
+    const estimatedMetalValue = preciousMetals.reduce((total, entry) => total + (getPreciousMetalEstimate(entry) || 0), 0);
+    const valuedMetalCount = preciousMetals.filter(entry => getPreciousMetalEstimate(entry) !== null).length;
+    const allMetalEntries = AppState.vault.entries.filter(entry => metalCategoryIds.has(entry.categoryId));
+    const marketSymbols = new Set(PRECIOUS_METAL_QUOTES.map(item => item.symbol));
+    allMetalEntries.forEach(entry => {
+      const symbol = getPreciousMetalSymbol(entry);
+      if (symbol) marketSymbols.add(symbol);
     });
-
-    const totalCostMyr = enriched.reduce((s, x) => s + x.costMyr, 0);
-    const totalCurrentMyr = enriched.reduce((s, x) => s + x.currentMyr, 0);
-    const totalPnlMyr = totalCurrentMyr - totalCostMyr;
-    const totalPnlPct = totalCostMyr > 0 ? (totalPnlMyr / totalCostMyr) * 100 : 0;
-
-    const items = enriched.filter(x => {
-      if (AppState.jewelryFilter === 'All') return true;
-      return x.metal === AppState.jewelryFilter;
-    });
-
-    const buyList = AppState.vault.assetShoppingList;
-    const boughtCount = buyList.filter(b => b.bought).length;
-    const estBuyItemMyr = b => {
-      if (b.customMyr && Number(b.customMyr) > 0) return Number(b.customMyr);
-      if (b.category === 'Gold') return (b.unit === 'oz' ? b.qty * GRAMS_OZ : b.qty) * goldMyrG;
-      if (b.category === 'Silver') return (b.unit === 'oz' ? b.qty * GRAMS_OZ : b.qty) * silverMyrG;
-      if (b.category === 'FX') return b.qty * fx;
-      return 0;
-    };
-    const remainingBuyMyr = buyList.filter(b => !b.bought).reduce((s, b) => s + estBuyItemMyr(b), 0);
+    const marketRows = [...PRECIOUS_METAL_QUOTES, ...Array.from(marketSymbols)
+      .filter(symbol => !PRECIOUS_METAL_QUOTES.some(item => item.symbol === symbol))
+      .map(symbol => ({ symbol, name: AppState.metalMarketData.quotes[symbol]?.name || symbol }))];
+    const market = AppState.metalMarketData;
+    const marketStatus = market.loading ? 'Refreshing live prices…'
+      : market.status === 'ready' ? `Prices updated ${market.lastFetchedAt ? new Date(market.lastFetchedAt).toLocaleTimeString() : ''}`
+        : market.status === 'partial' ? 'Some prices could not be refreshed'
+          : market.status === 'error' ? 'Market prices unavailable' : 'Getting latest prices…';
 
     app.innerHTML = `
       <header class="sticky top-0 z-30 bg-slate-50/95 dark:bg-surface-950/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between">
-        <button id="jew-back" class="p-2 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-800">${iconSvg('back', 'w-5 h-5')}</button>
+        <button id="asset-back" class="p-2 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-800">${iconSvg('back', 'w-5 h-5')}</button>
         <div class="text-center">
-          <h1 class="font-bold text-base flex items-center justify-center gap-1.5"><span>💎</span> ${esc(profile.name)} &amp; Assets</h1>
-          <p class="text-[11px] text-slate-500">Gold, Silver, MYR/USD &amp; P/L</p>
+          <h1 class="font-bold text-base">Assets</h1>
+          <p class="text-[11px] text-slate-500">${esc(profile.name)} &bull; ${items.length} ${items.length === 1 ? 'item' : 'items'}</p>
         </div>
-        <button id="asset-cur-toggle" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30">${cur}</button>
+        <button id="asset-add-top" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold">+ Add</button>
       </header>
 
       <main class="flex-1 p-4 space-y-4 max-w-lg mx-auto w-full pb-24">
-        <!-- Market Rates Strip (Gold, Silver, MYR/USD) -->
-        <div class="bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-2xl p-3.5 space-y-2.5">
-          <div class="flex items-center justify-between">
-            <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Live Ref / Dev Rates</span>
-            <button id="asset-rates-btn" class="text-[11px] font-semibold text-indigo-500 hover:text-indigo-400">${AppState.assetRatesOpen ? 'Hide Simulator' : 'Simulate Rates'}</button>
+        ${jList.length > 1 ? `
+          <div class="flex gap-2 overflow-x-auto no-scrollbar">
+            ${jList.map(item => `<button type="button" data-asset-profile="${esc(item.id)}" class="px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap ${item.id === profile.id ? 'bg-indigo-600 text-white' : 'bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700 text-slate-500'}">${esc(item.name)}</button>`).join('')}
           </div>
-          <div class="grid grid-cols-3 gap-2 text-center">
-            <div class="p-2 rounded-xl bg-amber-500/10 border border-amber-500/20">
-              <div class="text-[10px] font-semibold text-amber-600 dark:text-amber-300">GOLD (XAU)</div>
-              <div class="text-xs font-bold mt-0.5 tabular-nums">RM ${goldMyrG.toFixed(2)}/g</div>
-              <div class="text-[10px] text-slate-400 tabular-nums">$${Number(mkt.goldUsdOz).toFixed(0)}/oz</div>
+        ` : ''}
+
+        <section class="p-4 rounded-2xl bg-amber-500/5 border border-amber-500/20 space-y-3">
+          <div class="flex items-start gap-3">
+            <div class="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-500 flex items-center justify-center shrink-0">${iconSvg('gem', 'w-5 h-5')}</div>
+            <div class="min-w-0 flex-1">
+              <h2 class="font-bold text-sm">Precious Metals</h2>
+              <p class="text-xs text-slate-500 mt-1">${preciousMetals.length} ${preciousMetals.length === 1 ? 'holding' : 'holdings'}${valuedMetalCount ? ` · Current estimate RM ${estimatedMetalValue.toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${valuedMetalCount} valued)` : ''}</p>
             </div>
-            <div class="p-2 rounded-xl bg-slate-500/10 border border-slate-500/20">
-              <div class="text-[10px] font-semibold text-slate-500 dark:text-slate-300">SILVER (XAG)</div>
-              <div class="text-xs font-bold mt-0.5 tabular-nums">RM ${silverMyrG.toFixed(2)}/g</div>
-              <div class="text-[10px] text-slate-400 tabular-nums">$${Number(mkt.silverUsdOz).toFixed(2)}/oz</div>
-            </div>
-            <div class="p-2 rounded-xl bg-sky-500/10 border border-sky-500/20">
-              <div class="text-[10px] font-semibold text-sky-600 dark:text-sky-300">USD / MYR</div>
-              <div class="text-xs font-bold mt-0.5 tabular-nums">${fx.toFixed(4)}</div>
-              <div class="text-[10px] text-slate-400 tabular-nums">MYR/USD ${myrUsd.toFixed(4)}</div>
-            </div>
+            <button type="button" id="asset-add-metal" class="px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-300 text-xs font-semibold whitespace-nowrap">+ Add metal</button>
           </div>
+          <p class="text-[11px] leading-5 text-slate-500">Live spot prices for gold, silver, platinum, and palladium, with MYR conversion. Add your own metal types and optional market symbol.</p>
+          <button type="button" id="asset-filter-metals" aria-pressed="${AppState.assetFilter === 'precious_metals'}" class="px-3 py-1.5 rounded-xl border border-amber-500/25 text-xs font-semibold ${AppState.assetFilter === 'precious_metals' ? 'bg-amber-500 text-white' : 'bg-white/70 dark:bg-white/[0.03] text-amber-700 dark:text-amber-300'}">${AppState.assetFilter === 'precious_metals' ? 'Show all assets' : `View precious metals (${preciousMetals.length})`}</button>
+        </section>
 
-          ${AppState.assetRatesOpen ? `
-            <div class="pt-2 border-t border-slate-200 dark:border-slate-700/70 space-y-2.5">
-              <div class="grid grid-cols-3 gap-2">
-                <div>
-                  <label class="block text-[10px] text-slate-400 mb-1">Gold ($/oz)</label>
-                  <input id="sim-gold" type="number" step="1" value="${mkt.goldUsdOz}" class="w-full px-2 py-1 rounded-lg bg-slate-100 dark:bg-surface-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold" />
-                </div>
-                <div>
-                  <label class="block text-[10px] text-slate-400 mb-1">Silver ($/oz)</label>
-                  <input id="sim-silver" type="number" step="0.1" value="${mkt.silverUsdOz}" class="w-full px-2 py-1 rounded-lg bg-slate-100 dark:bg-surface-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold" />
-                </div>
-                <div>
-                  <label class="block text-[10px] text-slate-400 mb-1">USD/MYR</label>
-                  <input id="sim-fx" type="number" step="0.001" value="${fx}" class="w-full px-2 py-1 rounded-lg bg-slate-100 dark:bg-surface-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold" />
-                </div>
-              </div>
-              <div class="flex flex-wrap gap-1.5">
-                <button id="sim-apply" class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-semibold">Apply</button>
-                <button id="sim-reset" class="px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-[11px] font-medium">Reset Ref</button>
-                <button id="sim-bull" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-500 text-[11px] font-semibold">Metals +10%</button>
-                <button id="sim-myr" class="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-500 text-[11px] font-semibold">MYR 4.45</button>
-              </div>
-            </div>
-          ` : ''}
-        </div>
-
-        <!-- Portfolio Profit / Loss Card -->
-        <div class="bg-gradient-to-br from-slate-900 to-indigo-950 text-white rounded-2xl p-4 border border-indigo-500/30 shadow-lg">
-          <div class="flex items-start justify-between gap-2">
+        <section class="p-4 rounded-2xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 space-y-3">
+          <div class="flex items-start justify-between gap-3">
             <div>
-              <p class="text-[11px] text-indigo-200 uppercase tracking-wider font-semibold">Total Asset Value (${cur})</p>
-              <p class="text-2xl font-bold mt-0.5 tabular-nums">${fmtAssetCur(totalCurrentMyr, fx, cur)}</p>
-              <p class="text-[11px] text-slate-300 mt-0.5 tabular-nums">Cost: ${fmtAssetCur(totalCostMyr, fx, cur)} &bull; ≈ ${fmtAssetCur(totalCurrentMyr, fx, cur === 'MYR' ? 'USD' : 'MYR')}</p>
+              <h2 class="font-bold text-sm">Market prices</h2>
+              <p class="text-[11px] text-slate-500 mt-1">${esc(marketStatus)}</p>
             </div>
-            <div class="text-right">
-              <span class="inline-block px-2.5 py-1 rounded-lg text-xs font-bold tabular-nums ${totalPnlMyr >= 0 ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'}">
-                ${totalPnlMyr >= 0 ? '+' : ''}${fmtAssetCur(totalPnlMyr, fx, cur)}
-              </span>
-              <p class="text-xs font-semibold mt-1 tabular-nums ${totalPnlMyr >= 0 ? 'text-emerald-300' : 'text-rose-300'}">
-                ${totalPnlPct >= 0 ? '+' : ''}${totalPnlPct.toFixed(2)}% P/L
-              </p>
-            </div>
+            <button type="button" id="asset-refresh-prices" ${market.loading ? 'disabled' : ''} class="px-3 py-2 rounded-xl bg-slate-100 dark:bg-surface-900 hover:bg-amber-500/15 text-xs font-semibold disabled:opacity-50">${market.loading ? 'Refreshing…' : 'Refresh prices'}</button>
           </div>
-        </div>
-
-        <!-- Filter Tabs -->
-        <div class="flex gap-2">
-          ${['All', 'Gold', 'Silver', 'Other'].map(tab => `
-            <button data-jfilter="${tab}" class="flex-1 py-2 rounded-full text-xs font-semibold transition ${AppState.jewelryFilter === tab ? 'bg-indigo-600 text-white shadow' : 'bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700 text-slate-400'}">${tab}</button>
-          `).join('')}
-        </div>
-
-        <!-- Holdings List -->
-        <div class="space-y-3">
-          ${items.length === 0 ? `<div class="p-8 text-center rounded-2xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-400">No items in this filter yet.</div>` : items.map(({ entry: e, metal, currentMyr, pnlMyr, pnlPct }) => {
-            const thumb = e.attachments?.[0]?.dataUrl;
-            const wt = (e.fields || []).find(f => f.label.toLowerCase().includes('purity') || f.label.toLowerCase().includes('weight'))?.value || e.description || '';
-            const pnlCls = pnlMyr >= 0 ? 'text-emerald-500 dark:text-emerald-400' : 'text-rose-500 dark:text-rose-400';
-            return `
-              <div class="bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-2xl p-3.5 flex items-center justify-between gap-3">
-                <div class="flex items-center gap-3 min-w-0">
-                  <div class="w-12 h-12 rounded-xl overflow-hidden shrink-0 border border-amber-500/30">
-                    ${thumb ? `<img src="${esc(thumb)}" class="w-full h-full object-cover" />` : renderPlaceholderArt('jewelry', e.name)}
+          <div class="p-3 rounded-xl bg-emerald-500/5 border border-emerald-500/15">
+            <p class="text-[11px] text-slate-500">USD / MYR exchange rate</p>
+            <p class="font-bold text-sm mt-0.5">${market.myrPerUsd ? `1 USD = RM ${market.myrPerUsd.toFixed(4)} · 1 MYR = USD ${(1 / market.myrPerUsd).toFixed(4)}` : 'Unavailable'}</p>
+            <p class="text-[10px] text-slate-400 mt-1">${market.fxUpdatedAt ? `Rate date: ${esc(market.fxUpdatedAt)}` : 'Exchange rate not loaded'}</p>
+          </div>
+          <div class="grid sm:grid-cols-2 gap-2">
+            ${marketRows.map(row => {
+              const quote = market.quotes[row.symbol];
+              const priceMyrPerUnit = quote && market.myrPerUsd ? quote.priceUsdPerUnit * market.myrPerUsd : null;
+              const unitGrams = MARKET_UNIT_GRAMS[row.symbol];
+              const priceMyrPerGram = priceMyrPerUnit === null || !unitGrams ? null : priceMyrPerUnit / unitGrams;
+              return `
+                <div class="p-3 rounded-xl bg-slate-50 dark:bg-surface-900 border border-slate-200/70 dark:border-slate-700/70">
+                  <div class="flex justify-between gap-2">
+                    <span class="font-semibold text-xs">${esc(quote?.name || row.name)}</span>
+                    <span class="text-[10px] text-slate-400">${esc(row.symbol)}</span>
                   </div>
-                  <div class="min-w-0">
-                    <p class="font-bold text-sm truncate">${esc(e.name)}</p>
-                    <p class="text-[11px] text-slate-400 truncate">${esc(wt)}</p>
-                    <p class="text-[11px] font-semibold tabular-nums mt-0.5">
-                      <span>${fmtAssetCur(currentMyr, fx, cur)}</span>
-                      <span class="${pnlCls} ml-1.5">(${pnlMyr >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%)</span>
-                    </p>
-                  </div>
+                  ${quote ? `
+                    <p class="text-xs font-semibold mt-2">USD ${quote.priceUsdPerUnit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / ${quote.unitLabel || 'provider unit'}</p>
+                    <p class="text-[11px] text-emerald-600 dark:text-emerald-300 mt-1">${priceMyrPerUnit === null ? 'MYR conversion unavailable' : `RM ${priceMyrPerUnit.toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / ${quote.unitLabel || 'provider unit'}${priceMyrPerGram === null ? '' : ` · RM ${priceMyrPerGram.toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / g`}`}</p>
+                    <p class="text-[10px] text-slate-400 mt-1">${quote.updatedAt ? `Metal quote: ${esc(new Date(quote.updatedAt).toLocaleString())}` : 'Metal quote timestamp unavailable'}</p>
+                  ` : `<p class="text-xs text-slate-400 mt-2">${market.loading ? 'Loading quote…' : 'Quote unavailable'}</p>`}
                 </div>
-                <button data-jew-view="${esc(e.id)}" class="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shrink-0">View</button>
+              `;
+            }).join('')}
+          </div>
+          ${market.errors.length ? `<div class="p-3 rounded-xl bg-amber-500/5 border border-amber-500/15 text-[11px] text-amber-700 dark:text-amber-300"><p class="font-semibold">Some market data could not be loaded</p><p class="mt-1">${market.errors.map(esc).join('<br>')}</p></div>` : ''}
+          <p class="text-[10px] leading-4 text-slate-400">Gold, silver, platinum, and palladium quotes are USD per troy ounce; copper is USD per pound. MYR conversions use the provider's daily USD/MYR rate. Holding estimates use your entered weight and purity; dealer premiums, spreads, and taxes are not included. Sources: <a href="https://gold-api.com" target="_blank" rel="noopener noreferrer" class="underline">Gold API</a> and <a href="https://www.exchangerate-api.com" target="_blank" rel="noopener noreferrer" class="underline">ExchangeRate-API</a>.</p>
+        </section>
+
+        <section class="space-y-3">
+          <div class="flex items-center justify-between">
+            <div>
+              <h2 class="font-bold text-sm">${AppState.assetFilter === 'precious_metals' ? 'Precious metal holdings' : 'Saved items'}</h2>
+              <p class="text-[11px] text-slate-500 mt-0.5">Things you want to keep organised</p>
+            </div>
+            <span class="text-xs text-slate-400">${visibleItems.length}</span>
+          </div>
+          ${visibleItems.length === 0 ? `
+            <div class="p-6 text-center rounded-2xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700 space-y-3">
+              <div class="w-11 h-11 mx-auto rounded-2xl bg-amber-500/10 text-amber-500 flex items-center justify-center">${iconSvg('gem', 'w-5 h-5')}</div>
+              <div>
+                <p class="font-semibold text-sm">${AppState.assetFilter === 'precious_metals' ? 'No precious metals yet' : 'No items yet'}</p>
+                <p class="text-xs text-slate-500 mt-1">${AppState.assetFilter === 'precious_metals' ? 'Add gold, silver, platinum, palladium, or another metal you own.' : 'Add a valuable, household item, or anything you want to keep track of.'}</p>
               </div>
-            `;
-          }).join('')}
-        </div>
-
-        <button id="jew-add-btn" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm shadow-lg shadow-indigo-600/25">
-          + Add Asset Record
-        </button>
-
+              <button id="asset-add-empty" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold">${AppState.assetFilter === 'precious_metals' ? '+ Add first metal' : '+ Add first item'}</button>
+            </div>
+          ` : `
+            <div class="bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-2xl divide-y divide-slate-100 dark:divide-slate-700/60">
+              ${visibleItems.map(entry => {
+                const detail = entry.description || (entry.fields || []).find(field => !field.sensitive && field.value)?.value || 'No details added';
+                const purchasePrice = (entry.fields || []).find(field => /purchase price/i.test(field.label) && String(field.value || '').trim());
+                const category = AppState.vault.categories.find(item => item.id === entry.categoryId);
+                const categoryName = category?.id === 'cat_jewelry' ? 'Other Belongings' : category?.name;
+                const metalEstimate = metalCategoryIds.has(entry.categoryId) ? getPreciousMetalEstimate(entry) : null;
+                return `
+                  <button type="button" data-asset-entry="${esc(entry.id)}" class="w-full p-3.5 flex items-center gap-3 text-left hover:bg-slate-50 dark:hover:bg-white/[0.03]">
+                    ${renderEntryIcon(entry.icon, 'w-11 h-11')}
+                    <span class="min-w-0 flex-1">
+                      <span class="block font-semibold text-sm truncate">${esc(entry.name)}</span>
+                      ${categoryName ? `<span class="inline-block text-[10px] text-amber-500 dark:text-amber-300 mt-1">${esc(categoryName)}</span>` : ''}
+                      <span class="block text-xs text-slate-500 truncate mt-0.5">${esc(detail)}</span>
+                      ${metalCategoryIds.has(entry.categoryId) ? `<span class="block text-[11px] text-amber-600 dark:text-amber-300 mt-1">${metalEstimate === null ? 'Add weight and purity to estimate' : `Current estimate: RM ${metalEstimate.toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</span>` : ''}
+                      ${purchasePrice ? `<span class="block text-[11px] text-slate-400 mt-1">Paid: ${esc(purchasePrice.value)}</span>` : ''}
+                    </span>
+                    <span class="text-slate-400" aria-hidden="true">›</span>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </section>
       </main>
       ${renderBottomNavBar('home')}
     `;
 
     bindBottomNavBar();
-    document.getElementById('jew-back').onclick = () => { AppState.screen = 'home'; AppState.activeProfileId = null; render(); };
-    document.getElementById('jew-add-btn').onclick = () => openEntryEditorModal(null, 'tpl_jewelry');
-    document.getElementById('asset-cur-toggle').onclick = () => {
-      AppState.assetDisplayCurrency = cur === 'MYR' ? 'USD' : 'MYR';
+    document.getElementById('asset-back').onclick = () => { AppState.screen = 'home'; AppState.activeProfileId = null; render(); };
+    document.getElementById('asset-add-top').onclick = () => openEntryEditorModal(null, 'tpl_jewelry');
+    document.getElementById('asset-add-metal').onclick = () => openEntryEditorModal(null, 'tpl_precious_metal');
+    document.getElementById('asset-refresh-prices').onclick = refreshPreciousMetalMarket;
+    document.getElementById('asset-filter-metals').onclick = () => {
+      AppState.assetFilter = AppState.assetFilter === 'precious_metals' ? 'all' : 'precious_metals';
       render();
     };
-    document.getElementById('asset-rates-btn').onclick = () => {
-      AppState.assetRatesOpen = !AppState.assetRatesOpen;
-      render();
-    };
-    if (AppState.assetRatesOpen) {
-      document.getElementById('sim-apply').onclick = async () => {
-        mkt.goldUsdOz = parseFloat(document.getElementById('sim-gold').value) || 3808.60;
-        mkt.silverUsdOz = parseFloat(document.getElementById('sim-silver').value) || 46.07;
-        mkt.usdMyr = parseFloat(document.getElementById('sim-fx').value) || 4.1604;
-        await saveVault();
-        render();
-        showToast('Updated asset rates');
-      };
-      document.getElementById('sim-reset').onclick = async () => {
-        AppState.vault.assetMarket = { goldUsdOz: 3808.60, silverUsdOz: 46.07, usdMyr: 4.1604 };
-        await saveVault();
-        render();
-        showToast('Reset to live reference rates');
-      };
-      document.getElementById('sim-bull').onclick = async () => {
-        mkt.goldUsdOz = Number((3808.60 * 1.10).toFixed(2));
-        mkt.silverUsdOz = Number((46.07 * 1.10).toFixed(2));
-        await saveVault();
-        render();
-        showToast('Simulated +10% metals');
-      };
-      document.getElementById('sim-myr').onclick = async () => {
-        mkt.usdMyr = 4.4500;
-        await saveVault();
-        render();
-        showToast('Simulated USD/MYR = 4.45');
-      };
-    }
-
-    document.querySelectorAll('[data-jfilter]').forEach(b => {
-      b.onclick = () => { AppState.jewelryFilter = b.dataset.jfilter; render(); };
+    const emptyAddButton = document.getElementById('asset-add-empty');
+    if (emptyAddButton) emptyAddButton.onclick = () => openEntryEditorModal(null, AppState.assetFilter === 'precious_metals' ? 'tpl_precious_metal' : 'tpl_jewelry');
+    document.querySelectorAll('[data-asset-profile]').forEach(button => {
+      button.onclick = () => { AppState.activeProfileId = button.dataset.assetProfile; render(); };
     });
-    document.querySelectorAll('[data-jew-view]').forEach(b => {
-      b.onclick = () => { AppState.activeEntryId = b.dataset.jewView; AppState.screen = 'entry_detail'; render(); };
+    document.querySelectorAll('[data-asset-entry]').forEach(button => {
+      button.onclick = () => openEntryDetail(button.dataset.assetEntry);
     });
+    if (market.status === 'idle' && !market.loading) refreshPreciousMetalMarket();
 
   }
 
@@ -4724,37 +5054,37 @@
       b.onclick = (ev) => { ev.stopPropagation(); copySensitive(b.getAttribute('data-veh-copy'), 'Plate Number', false); };
     });
     const od = document.getElementById('veh-open-detail');
-    if (od && selected) od.onclick = () => { AppState.activeEntryId = selected.id; AppState.screen = 'entry_detail'; render(); };
+    if (od && selected) od.onclick = () => openEntryDetail(selected.id);
   }
 
   function renderExpensesScreen() {
     const app = document.getElementById('app');
     const entries = AppState.vault.entries.filter(e => !e.deletedAt);
-    let totalSpent = 0, totalValue = 0;
+    let totalSpent = 0, totalIncome = 0;
     const items = [];
 
     entries.forEach(e => {
       const prof = AppState.vault.profiles.find(p => p.id === e.profileId);
-      let spent = 0, val = 0;
+      let spent = 0, income = 0;
       (e.fields || []).forEach(f => {
         const lbl = (f.label || '').toLowerCase();
         const num = parseFloat(String(f.value || '').replace(/[^0-9.-]/g, ''));
         if (isNaN(num)) return;
         if (lbl.includes('purchase price') || lbl.includes('expense') || lbl === 'price (rm)') spent += num;
-        if (lbl.includes('est. value') || lbl.includes('income')) val += num;
+        if (lbl.includes('income')) income += num;
       });
-      if (spent > 0 || val > 0) {
+      if (spent > 0 || income > 0) {
         totalSpent += spent;
-        totalValue += val;
-        items.push({ entry: e, profName: prof?.name || '', spent, val });
+        totalIncome += income;
+        items.push({ entry: e, profName: prof?.name || '', spent, income });
       }
     });
-    const net = totalValue - totalSpent;
+    const net = totalIncome - totalSpent;
 
     app.innerHTML = `
       <header class="sticky top-0 z-30 bg-slate-50/95 dark:bg-surface-950/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between">
         <button id="exp-back" class="p-2 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-800">${iconSvg('back', 'w-5 h-5')}</button>
-        <h1 class="font-bold text-base">Expenses &amp; Asset Value</h1>
+        <h1 class="font-bold text-base">Expenses &amp; Income</h1>
         <div class="w-9"></div>
       </header>
       <main class="flex-1 p-4 space-y-4 max-w-lg mx-auto w-full pb-24">
@@ -4764,16 +5094,16 @@
             <p class="text-base font-bold text-rose-400 mt-0.5">RM${totalSpent.toLocaleString()}</p>
           </div>
           <div class="p-3 rounded-2xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700">
-            <p class="text-[11px] text-slate-400">Est. Value / Inc</p>
-            <p class="text-base font-bold text-emerald-400 mt-0.5">RM${totalValue.toLocaleString()}</p>
+            <p class="text-[11px] text-slate-400">Income</p>
+            <p class="text-base font-bold text-emerald-400 mt-0.5">RM${totalIncome.toLocaleString()}</p>
           </div>
           <div class="p-3 rounded-2xl bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700">
-            <p class="text-[11px] text-slate-400">Net</p>
+            <p class="text-[11px] text-slate-400">Balance</p>
             <p class="text-base font-bold ${net >= 0 ? 'text-blue-400' : 'text-amber-400'} mt-0.5">${net >= 0 ? '+' : ''}RM${net.toLocaleString()}</p>
           </div>
         </div>
         <div class="bg-white dark:bg-surface-800 border border-slate-200 dark:border-slate-700/80 rounded-2xl divide-y divide-slate-100 dark:divide-slate-700/60">
-          ${items.length === 0 ? `<p class="p-6 text-center text-xs text-slate-500">No financial records yet. Add Purchase Price, Expense, or Income fields to any record.</p>` : items.map(it => `
+          ${items.length === 0 ? `<p class="p-6 text-center text-xs text-slate-500">No expense or income records yet. Add Purchase Price, Expense, or Income fields to any record.</p>` : items.map(it => `
             <div data-exp-open="${esc(it.entry.id)}" class="cursor-pointer p-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-700/30">
               <div class="flex items-center gap-3 min-w-0">
                 ${renderEntryIcon(it.entry.icon, 'w-10 h-10')}
@@ -4784,7 +5114,7 @@
               </div>
               <div class="text-right text-xs shrink-0">
                 ${it.spent ? `<p class="font-bold text-rose-400">-RM${it.spent.toLocaleString()}</p>` : ''}
-                ${it.val ? `<p class="font-bold text-emerald-400">+RM${it.val.toLocaleString()}</p>` : ''}
+                ${it.income ? `<p class="font-bold text-emerald-400">+RM${it.income.toLocaleString()}</p>` : ''}
               </div>
             </div>
           `).join('')}
@@ -4797,7 +5127,7 @@
     document.querySelectorAll('[data-exp-open]').forEach(el => {
       el.onclick = () => {
         const e = AppState.vault.entries.find(x => x.id === el.dataset.expOpen);
-        if (e) { AppState.activeProfileId = e.profileId; AppState.activeEntryId = e.id; AppState.screen = 'entry_detail'; render(); }
+        if (e) openEntryDetail(e.id);
       };
     });
   }
@@ -4899,7 +5229,7 @@
     document.querySelectorAll('[data-act-open]').forEach(el => {
       el.onclick = () => {
         const e = AppState.vault.entries.find(x => x.id === el.dataset.actOpen);
-        if (e) { AppState.activeProfileId = e.profileId; AppState.activeEntryId = e.id; AppState.screen = 'entry_detail'; render(); }
+        if (e) openEntryDetail(e.id);
       };
     });
   }
@@ -4943,7 +5273,7 @@
     document.querySelectorAll('[data-open-alert]').forEach(el => {
       el.onclick = () => {
         const e = AppState.vault.entries.find(x => x.id === el.getAttribute('data-open-alert'));
-        if (e) { AppState.activeProfileId = e.profileId; AppState.activeEntryId = e.id; AppState.screen = 'entry_detail'; render(); }
+        if (e) openEntryDetail(e.id);
       };
     });
     bindBottomNavBar();
@@ -4984,8 +5314,45 @@
     DEFAULT_CATEGORIES.forEach(dc => {
       if (!AppState.vault.categories.some(c => c.id === dc.id)) AppState.vault.categories.push(JSON.parse(JSON.stringify(dc)));
     });
+    const legacyMetalCategories = [
+      { pattern: /\bgold\b/i, categoryId: 'cat_metal_gold' },
+      { pattern: /\bsilver\b/i, categoryId: 'cat_metal_silver' },
+      { pattern: /\bplatinum\b/i, categoryId: 'cat_metal_platinum' },
+      { pattern: /\bpalladium\b/i, categoryId: 'cat_metal_palladium' }
+    ];
+    AppState.vault.entries.forEach(entry => {
+      if (!['cat_jewelry', 'cat_asset_gold', 'cat_asset_collectibles'].includes(entry.categoryId)) return;
+      const metalText = [entry.name, ...(entry.fields || [])
+        .filter(field => /type|metal/i.test(field.label))
+        .map(field => field.value)]
+        .join(' ');
+      const match = legacyMetalCategories.find(item => item.pattern.test(metalText));
+      if (match) entry.categoryId = match.categoryId;
+      else if (entry.categoryId === 'cat_asset_gold') entry.categoryId = 'cat_metal_other';
+    });
+    AppState.vault.categories = AppState.vault.categories.filter(category => category.id !== 'cat_asset_gold');
+    const preciousMetalCategoryIds = getPreciousMetalCategoryIds();
+    AppState.vault.entries.forEach(entry => {
+      if (!preciousMetalCategoryIds.has(entry.categoryId)) return;
+      const fields = entry.fields || [];
+      const legacyField = fields.find(field => /purity\s*\/\s*weight/i.test(field.label));
+      if (!legacyField) return;
+      const parsed = String(legacyField.value || '').match(/([\d,.]+)\s*g\b.*?(?:•|,)\s*([\d,.]+)/i);
+      if (!parsed) return;
+      if (!fields.some(field => /^weight\s*\(g\)$/i.test(field.label))) {
+        fields.push({ id: uid(), label: 'Weight (g)', type: 'Number', value: parsed[1].replace(/,/g, ''), sensitive: false });
+      }
+      if (!fields.some(field => /^purity\s*\(‰\)$/i.test(field.label))) {
+        fields.push({ id: uid(), label: 'Purity (‰)', type: 'Number', value: parsed[2].replace(/,/g, ''), sensitive: false });
+      }
+      entry.fields = fields.filter(field => field !== legacyField);
+    });
     DEFAULT_TEMPLATES.forEach(dt => {
-      if (!AppState.vault.templates.some(t => t.id === dt.id)) AppState.vault.templates.push(JSON.parse(JSON.stringify(dt)));
+      const index = AppState.vault.templates.findIndex(t => t.id === dt.id);
+      if (index < 0) AppState.vault.templates.push(JSON.parse(JSON.stringify(dt)));
+      else if (['tpl_ladang', 'tpl_jewelry', 'tpl_precious_metal'].includes(dt.id)) {
+        AppState.vault.templates[index] = JSON.parse(JSON.stringify(dt));
+      }
     });
   }
 

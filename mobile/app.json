@@ -2,6 +2,7 @@
   "expo": {
     "name": "Vaultora Android",
     "slug": "vaultora",
+    "description": "Vaultora Android is an early local-only app shell. Vault creation and credential storage are not implemented.",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
