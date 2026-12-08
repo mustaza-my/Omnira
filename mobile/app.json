@@ -1,0 +1,21 @@
+{
+  "expo": {
+    "name": "Vaultora",
+    "slug": "vaultora",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "android": {
+      "package": "app.vaultora.mobile",
+      "versionCode": 1
+    },
+    "plugins": [
+      [
+        "expo-secure-store",
+        {
+          "configureAndroidBackup": true
+        }
+      ]
+    ]
+  }
+}
